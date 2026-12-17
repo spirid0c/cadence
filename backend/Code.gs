@@ -1051,8 +1051,16 @@ function handleAiChat_(payload) {
     });
   }
 
+  var configuredModel = PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL');
+  var modelName =
+    configuredModel && String(configuredModel).trim()
+      ? String(configuredModel).trim().replace(/^models\//, '')
+      : 'gemini-3.5-flash-lite';
+
   var endpoint =
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' +
+    'https://generativelanguage.googleapis.com/v1beta/models/' +
+    encodeURIComponent(modelName) +
+    ':generateContent?key=' +
     encodeURIComponent(String(apiKey).trim());
 
   var geminiBody = {
@@ -1094,7 +1102,15 @@ function handleAiChat_(payload) {
   var apiJson = JSON.parse(rawText);
   var modelText = '';
   try {
-    modelText = apiJson.candidates[0].content.parts[0].text || '';
+    var parts = apiJson.candidates[0].content.parts || [];
+    for (var pi = 0; pi < parts.length; pi++) {
+      if (parts[pi] && !parts[pi].thought && typeof parts[pi].text === 'string') {
+        modelText += parts[pi].text;
+      }
+    }
+    if (!modelText && parts[0] && typeof parts[0].text === 'string') {
+      modelText = parts[0].text;
+    }
   } catch (e) {
     return { ok: false, error: 'Réponse Gemini vide ou inattendue.' };
   }
