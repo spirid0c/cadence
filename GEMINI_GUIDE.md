@@ -4,6 +4,15 @@ Grâce au backend mis à jour ([backend/Code.gs](backend/Code.gs)) et aux onglet
 
 ---
 
+## Option 0 : Assistant Gemini intégré directement dans Cadence (V2)
+
+1. Récupère une clé API gratuite sur [Google AI Studio](https://aistudio.google.com/apikey).
+2. Dans ton projet Google Apps Script (**Extensions → Apps Script → Paramètres du projet → Propriétés du script**), ajoute la propriété **`GEMINI_API_KEY`** avec cette clé.
+3. Publie une nouvelle version de ton déploiement Web App (**Déployer → Gérer les déploiements → Modifier → Nouvelle version**).
+4. Dans Cadence, appuie sur l'icône **étoiles (`Sparkles`)** en haut à droite (ou via `/?action=ai-chat` avec le Bouton Action de ton iPhone 15 Pro) pour écrire, coller un plan ou dicter ta demande au micro.
+
+---
+
 ## Option 1 : Créer un Gem Gemini connecté à ton Google Sheet
 
 1. Ouvre [gemini.google.com](https://gemini.google.com) → **Découvrir les Gems → Nouveau Gem**.

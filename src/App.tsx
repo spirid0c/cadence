@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState } from 'react';
+import { AssistantModal } from './components/ai/AssistantModal';
 import { EvolutionTab } from './components/evolution/EvolutionTab';
 import { AgentInboxDrawer } from './components/inbox/AgentInboxDrawer';
 import { BottomNav } from './components/layout/BottomNav';
@@ -28,6 +29,7 @@ export function App() {
   const [isScrolled, setIsScrolled] = useState(false);
   const [createTaskSignal, setCreateTaskSignal] = useState(0);
   const [startWorkoutSignal, setStartWorkoutSignal] = useState(0);
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
@@ -50,7 +52,7 @@ export function App() {
     });
     const cleanup = initAutoSync();
 
-    // iPhone 15 Pro Action Button URL shortcuts: /?action=new-task | /?action=start-workout
+    // iPhone 15 Pro Action Button URL shortcuts: /?action=new-task | start-workout | ai-chat
     const params = new URLSearchParams(window.location.search);
     const shortcut = params.get('action');
     if (shortcut === 'new-task') {
@@ -60,6 +62,9 @@ export function App() {
     } else if (shortcut === 'start-workout') {
       setActiveTab('sport');
       setStartWorkoutSignal((s) => s + 1);
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (shortcut === 'ai-chat') {
+      setAssistantOpen(true);
       window.history.replaceState({}, '', window.location.pathname);
     }
 
@@ -98,6 +103,7 @@ export function App() {
         onAddClick={() => setCreateTaskSignal((s) => s + 1)}
         onSelectPalette={setPalette}
         onSyncNow={() => void handleSyncClick()}
+        onOpenAssistant={() => setAssistantOpen(true)}
         onOpenInbox={() => setInboxOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
@@ -149,6 +155,14 @@ export function App() {
           setActiveTab(tab);
           window.scrollTo({ top: 0 });
         }}
+      />
+
+      <AssistantModal
+        open={assistantOpen}
+        isOnline={syncStatus.isOnline}
+        isConfigured={syncStatus.isConfigured}
+        onClose={() => setAssistantOpen(false)}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <AgentInboxDrawer

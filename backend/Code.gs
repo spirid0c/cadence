@@ -708,6 +708,10 @@ function upsertRecordById_(sheet, sheetName, data) {
   }
 }
 
+function makeUniqueAiId_(prefix) {
+  return prefix + '-' + Date.now() + '-' + Math.floor(Math.random() * 9000 + 1000);
+}
+
 function handleHighLevelAction_(payload) {
   var action = String(payload.action || '').trim();
   var nowIso = new Date().toISOString();
@@ -716,7 +720,7 @@ function handleHighLevelAction_(payload) {
     var title = String(payload.title || '').trim();
     if (!title) return { ok: false, error: 'Missing title' };
     var task = {
-      id: 'ai-task-' + Date.now(),
+      id: makeUniqueAiId_('ai-task'),
       title: title,
       date: payload.date ? String(payload.date).trim() : '',
       time_block: normalizeTimeBlock(payload.time_block),
@@ -730,14 +734,66 @@ function handleHighLevelAction_(payload) {
       updated_at: nowIso,
     };
     upsertRecordById_(ensureSheet_('Tasks'), 'Tasks', task);
-    return { ok: true, action: action, id: task.id, task: task };
+    return { ok: true, action: action, id: task.id, title: task.title, task: task };
+  }
+
+  if (action === 'update_task') {
+    var updSheet = ensureSheet_('Tasks');
+    var updTasks = readSheetRows_('Tasks');
+    var updIdNeedle = String(payload.id || '').trim();
+    var updTitleNeedle = stripAccentsLower_(payload.title_match || '');
+    var targetTask = null;
+    var uIdx;
+
+    // Prefer exact id, then uncompleted fuzzy match, then any fuzzy match
+    for (uIdx = 0; uIdx < updTasks.length; uIdx++) {
+      if (updIdNeedle && updTasks[uIdx].id === updIdNeedle) {
+        targetTask = updTasks[uIdx];
+        break;
+      }
+      if (updTitleNeedle && !updTasks[uIdx].completed && stripAccentsLower_(updTasks[uIdx].title).indexOf(updTitleNeedle) !== -1) {
+        targetTask = updTasks[uIdx];
+        break;
+      }
+    }
+    if (!targetTask && updTitleNeedle) {
+      for (uIdx = 0; uIdx < updTasks.length; uIdx++) {
+        if (stripAccentsLower_(updTasks[uIdx].title).indexOf(updTitleNeedle) !== -1) {
+          targetTask = updTasks[uIdx];
+          break;
+        }
+      }
+    }
+    if (!targetTask) return { ok: false, error: 'Tâche introuvable : ' + (payload.title_match || payload.id) };
+
+    if (payload.title !== undefined && String(payload.title).trim()) {
+      targetTask.title = String(payload.title).trim();
+    }
+    if (payload.date !== undefined) {
+      targetTask.date = String(payload.date || '').trim();
+    }
+    if (payload.time_block !== undefined) {
+      targetTask.time_block = normalizeTimeBlock(payload.time_block);
+    }
+    if (payload.priority !== undefined) {
+      targetTask.priority = normalizePriority_(payload.priority);
+    }
+    if (payload.category !== undefined) {
+      targetTask.category = normalizeCategory_(payload.category);
+    }
+    if (payload.notes !== undefined) {
+      targetTask.notes = String(payload.notes || '').trim();
+    }
+    targetTask.updated_at = nowIso;
+    upsertRecordById_(updSheet, 'Tasks', targetTask);
+    return { ok: true, action: action, id: targetTask.id, title: targetTask.title };
   }
 
   if (action === 'add_idea') {
     var ideaTitle = String(payload.title || '').trim();
     if (!ideaTitle) return { ok: false, error: 'Missing title' };
     var idea = {
-      id: 'ai-idea-' + Date.now(),
+      id: makeUniqueAiId_('ai-idea'),
       title: ideaTitle,
       date: '',
       time_block: '',
@@ -826,7 +882,7 @@ function handleHighLevelAction_(payload) {
         ? payload.payload_json
         : JSON.stringify(payload.payload_json || {});
     var act = {
-      id: 'ai-act-' + Date.now(),
+      id: makeUniqueAiId_('ai-act'),
       type: payload.type ? String(payload.type).trim() : 'assistant_proposal',
       title: actTitle,
       payload_json: rawPayload,
@@ -842,11 +898,269 @@ function handleHighLevelAction_(payload) {
   return { ok: false, error: 'Unknown action: ' + action };
 }
 
-function doPost(e) {
-  var lock = LockService.getScriptLock();
-  try {
-    lock.waitLock(15000);
+function buildAiContext_() {
+  var tz = 'Europe/Paris';
+  var now = new Date();
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var timeNow = Utilities.formatDate(now, tz, 'HH:mm');
+  var daysFr = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+  var dayName = daysFr[now.getDay()];
 
+  var in7 = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  var maxDate = Utilities.formatDate(in7, tz, 'yyyy-MM-dd');
+
+  var tasks = readSheetRows_('Tasks');
+  var goals = readSheetRows_('Goals');
+
+  var upcomingTasks = [];
+  var inboxTasks = [];
+
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i];
+    if (t.category === 'Idées') continue;
+    if (!t.date) {
+      if (!t.completed) {
+        inboxTasks.push({ title: t.title, category: t.category, priority: t.priority });
+      }
+      continue;
+    }
+    if (t.date >= today && t.date <= maxDate) {
+      upcomingTasks.push({
+        title: t.title,
+        date: t.date,
+        time_block: t.time_block || '',
+        category: t.category,
+        priority: t.priority,
+        completed: Boolean(t.completed),
+      });
+    }
+  }
+
+  var debts = [];
+  for (var g = 0; g < goals.length; g++) {
+    if (goals[g].category === 'Dettes') {
+      var target = Number(goals[g].target_value) || 0;
+      var curr = Number(goals[g].current_value) || 0;
+      var rem = Math.max(0, target - curr);
+      if (rem > 0) {
+        debts.push({ title: goals[g].title, remaining: rem, target: target });
+      }
+    }
+  }
+
+  return {
+    now: dayName + ' ' + today + ' ' + timeNow + ' (Europe/Paris)',
+    today: today,
+    upcomingTasks: upcomingTasks,
+    inboxTasks: inboxTasks,
+    activeDebts: debts,
+    referenceExercises: [
+      'Barre au front derrière la tête (barre EZ/droite)',
+      'Curl en supination (barre EZ ou haltères incliné)',
+      'Extensions triceps poulie haute (corde ou barre)',
+      'Curls marteau (haltères)',
+      'Élévations latérales',
+      'Abdos (relevés de jambes suspendu)',
+      'Presse à cuisses inclinée (45°) / Hack Squat',
+      'Leg Curl assis',
+      'Leg Extension',
+      'Adducteurs machine',
+      'Extensions mollets presse/machine',
+      'Dips lestés (buste penché)',
+      'Tractions pronation lestées',
+      'Pompes',
+      'Rowing barre (barre 20 kg)',
+      'Abdos (relevés de jambes suspendu / crunch poulie)',
+    ],
+  };
+}
+
+function formatActionLabel_(act, res) {
+  if (!res.ok) return (act.type || 'action') + ' : ' + (res.error || 'échec');
+  if (act.type === 'add_task') {
+    var where = act.date ? act.date + (act.time_block ? ' · ' + act.time_block : '') : 'À planifier';
+    return 'Ajouté : ' + res.title + ' (' + where + ')';
+  }
+  if (act.type === 'update_task') return 'Mis à jour : ' + res.title;
+  if (act.type === 'complete_task') return 'Terminé : ' + res.title;
+  if (act.type === 'add_idea') return 'Idée : ' + act.title;
+  if (act.type === 'repay_debt') {
+    return 'Dette : -' + act.amount + ' € (' + res.current_value + '/' + res.target_value + ' €)';
+  }
+  if (act.type === 'log_set') {
+    return 'Série : ' + act.exercice + ' ' + (act.weight_kg || 0) + ' kg × ' + act.reps;
+  }
+  if (act.type === 'add_agent_action') return 'Proposition IA : ' + act.title;
+  return act.type;
+}
+
+function handleAiChat_(payload) {
+  var apiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  if (!apiKey || !String(apiKey).trim()) {
+    return {
+      ok: false,
+      error: 'Clé GEMINI_API_KEY manquante dans Paramètres du projet > Propriétés du script Apps Script.',
+    };
+  }
+
+  var text = payload.text ? String(payload.text).trim() : '';
+  var audioBase64 = payload.audioBase64 ? String(payload.audioBase64).trim() : '';
+  if (audioBase64.indexOf('base64,') !== -1) {
+    audioBase64 = audioBase64.split('base64,')[1];
+  }
+  var mimeType = payload.mimeType ? String(payload.mimeType).trim() : 'audio/mp4';
+
+  if (!text && !audioBase64) {
+    return { ok: false, error: 'Envoie un message texte ou un enregistrement audio.' };
+  }
+
+  var context = buildAiContext_();
+  var systemPrompt =
+    "Tu es l'assistant personnel intégré à Cadence (tableau de bord iPhone). " +
+    'Tu comprends le français, le langage oral, et les plans multi-lignes collés.\n\n' +
+    'CONTEXTE ACTUEL (JSON) :\n' +
+    JSON.stringify(context) +
+    '\n\nRÈGLES :\n' +
+    '- Réponds TOUJOURS en JSON strict conforme au schéma : {"reply":"string","transcript":"string (si audio)","actions":[...]}.\n' +
+    '- `reply` : réponse courte, naturelle et amicale en français résumant ce que tu fais (ou répondant à la question si aucune action).\n' +
+    '- `actions` : tableau (éventuellement vide []) contenant uniquement ces types :\n' +
+    '  1. {"type":"add_task","title":"...","date":"YYYY-MM-DD ou \'\'","time_block":"HH:mm - HH:mm ou HH:mm ou \'\'","category":"Études|Carrière|Admin & Finances|Perso|Sport","priority":"high|medium|low"}\n' +
+    '  2. {"type":"update_task","title_match":"extrait du titre existant","date":"YYYY-MM-DD ou \'\'","time_block":"HH:mm - HH:mm ou HH:mm ou \'\'","priority":"high|medium|low","category":"..."}\n' +
+    '  3. {"type":"complete_task","title_match":"extrait du titre existant"}\n' +
+    '  4. {"type":"add_idea","title":"..."}\n' +
+    '  5. {"type":"repay_debt","target_match":"Stella|Maman|Didi","amount":50}\n' +
+    '  6. {"type":"log_set","date":"YYYY-MM-DD","seance":"Bras & Épaules|Jambes - Machines|Pecs / Dos","exercice":"nom exact depuis referenceExercises","weight_kg":42.5,"reps":8}\n' +
+    '  7. {"type":"add_agent_action","type_detail":"gmail_send","title":"...","payload_json":{"to":"...","subject":"...","preview":"..."}}\n' +
+    '- Si aucune date n’est donnée pour une nouvelle tâche, mets `date: ""` (elle ira dans À planifier).\n' +
+    '- Ne supprime jamais rien. Ne mets jamais de format ISO 1899 dans time_block.\n' +
+    '- Si l’utilisateur demande plusieurs séries (ex: "3 séries de 8 à 45 kg"), émets 3 actions `log_set`.\n' +
+    '- Si l’utilisateur pose juste une question (ex: "résume ma journée"), laisse `actions: []` et réponds clairement dans `reply`.';
+
+  var userParts = [];
+  if (text) {
+    userParts.push({ text: text });
+  } else {
+    userParts.push({ text: 'Écoute cet enregistrement vocal en français, transcris-le brièvement dans `transcript`, et exécute les actions demandées.' });
+  }
+  if (audioBase64) {
+    userParts.push({
+      inlineData: {
+        mimeType: mimeType,
+        data: audioBase64,
+      },
+    });
+  }
+
+  var endpoint =
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=' +
+    encodeURIComponent(String(apiKey).trim());
+
+  var geminiBody = {
+    systemInstruction: {
+      parts: [{ text: systemPrompt }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: userParts,
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.2,
+    },
+  };
+
+  var res = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    payload: JSON.stringify(geminiBody),
+  });
+
+  var code = res.getResponseCode();
+  var rawText = res.getContentText();
+  if (code < 200 || code >= 300) {
+    var errMsg = 'Erreur API Gemini (HTTP ' + code + ')';
+    try {
+      var errObj = JSON.parse(rawText);
+      if (errObj.error && errObj.error.message) {
+        errMsg += ' : ' + errObj.error.message;
+      }
+    } catch (e) {}
+    return { ok: false, error: errMsg };
+  }
+
+  var apiJson = JSON.parse(rawText);
+  var modelText = '';
+  try {
+    modelText = apiJson.candidates[0].content.parts[0].text || '';
+  } catch (e) {
+    return { ok: false, error: 'Réponse Gemini vide ou inattendue.' };
+  }
+
+  modelText = String(modelText).trim().replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  var parsed;
+  try {
+    parsed = JSON.parse(modelText);
+  } catch (e) {
+    return { ok: false, error: 'JSON Gemini invalide : ' + modelText.slice(0, 180) };
+  }
+
+  var allowedTypes = {
+    add_task: true,
+    update_task: true,
+    complete_task: true,
+    add_idea: true,
+    repay_debt: true,
+    log_set: true,
+    add_agent_action: true,
+  };
+
+  var rawActions = Array.isArray(parsed.actions) ? parsed.actions : [];
+  var executed = [];
+
+  if (rawActions.length > 0) {
+    var writeLock = LockService.getScriptLock();
+    writeLock.waitLock(15000);
+    try {
+      for (var a = 0; a < rawActions.length; a++) {
+        var act = rawActions[a];
+        if (!act || !act.type || !allowedTypes[act.type]) continue;
+        var opPayload = {};
+        var keys = Object.keys(act);
+        for (var k = 0; k < keys.length; k++) {
+          opPayload[keys[k]] = act[keys[k]];
+        }
+        opPayload.action = act.type;
+        if (act.type === 'add_agent_action' && act.type_detail) {
+          opPayload.type = act.type_detail;
+        }
+        var opRes = handleHighLevelAction_(opPayload);
+        executed.push({
+          type: act.type,
+          ok: Boolean(opRes.ok),
+          label: formatActionLabel_(act, opRes),
+          error: opRes.error || '',
+        });
+      }
+    } finally {
+      try {
+        writeLock.releaseLock();
+      } catch (e) {}
+    }
+  }
+
+  return {
+    ok: true,
+    reply: parsed.reply ? String(parsed.reply) : "C'est fait !",
+    transcript: parsed.transcript ? String(parsed.transcript) : '',
+    actions: executed,
+  };
+}
+
+function doPost(e) {
+  try {
     var rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     var payload = JSON.parse(rawBody);
 
@@ -854,54 +1168,64 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'Unauthorized: invalid token' });
     }
 
-    if (payload.action) {
-      return jsonResponse_(handleHighLevelAction_(payload));
+    // Run ai_chat outside the global lock during the external Gemini HTTP call
+    if (payload.action === 'ai_chat') {
+      return jsonResponse_(handleAiChat_(payload));
     }
 
-    var operations = Array.isArray(payload.operations) ? payload.operations : [];
-    var processed = 0;
+    var lock = LockService.getScriptLock();
+    try {
+      lock.waitLock(15000);
 
-    for (var i = 0; i < operations.length; i++) {
-      var opItem = operations[i];
-      if (!opItem || !opItem.sheet || !SHEET_SCHEMAS[opItem.sheet]) continue;
-
-      var sheetName = opItem.sheet;
-      var headers = SHEET_SCHEMAS[sheetName];
-      var sheet = ensureSheet_(sheetName);
-      var data = opItem.data || {};
-      var entityId = data.id ? String(data.id).trim() : '';
-      if (!entityId) continue;
-
-      var idColIndex = headers.indexOf('id');
-      if (idColIndex === -1) continue;
-
-      if (opItem.op === 'delete') {
-        var rowIndex = findRowIndexById_(sheet, idColIndex, entityId);
-        if (rowIndex > 1) {
-          sheet.deleteRow(rowIndex);
-        }
-        processed++;
-        continue;
+      if (payload.action) {
+        return jsonResponse_(handleHighLevelAction_(payload));
       }
 
-      upsertRecordById_(sheet, sheetName, data);
-      processed++;
-    }
+      var operations = Array.isArray(payload.operations) ? payload.operations : [];
+      var processed = 0;
 
-    return jsonResponse_({
-      ok: true,
-      processed: processed,
-      timestamp: new Date().toISOString(),
-    });
+      for (var i = 0; i < operations.length; i++) {
+        var opItem = operations[i];
+        if (!opItem || !opItem.sheet || !SHEET_SCHEMAS[opItem.sheet]) continue;
+
+        var sheetName = opItem.sheet;
+        var headers = SHEET_SCHEMAS[sheetName];
+        var sheet = ensureSheet_(sheetName);
+        var data = opItem.data || {};
+        var entityId = data.id ? String(data.id).trim() : '';
+        if (!entityId) continue;
+
+        var idColIndex = headers.indexOf('id');
+        if (idColIndex === -1) continue;
+
+        if (opItem.op === 'delete') {
+          var rowIndex = findRowIndexById_(sheet, idColIndex, entityId);
+          if (rowIndex > 1) {
+            sheet.deleteRow(rowIndex);
+          }
+          processed++;
+          continue;
+        }
+
+        upsertRecordById_(sheet, sheetName, data);
+        processed++;
+      }
+
+      return jsonResponse_({
+        ok: true,
+        processed: processed,
+        timestamp: new Date().toISOString(),
+      });
+    } finally {
+      try {
+        lock.releaseLock();
+      } catch (releaseErr) {}
+    }
   } catch (err) {
     return jsonResponse_({
       ok: false,
       error: err && err.message ? err.message : String(err),
     });
-  } finally {
-    try {
-      lock.releaseLock();
-    } catch (releaseErr) {}
   }
 }
 

@@ -1,4 +1,4 @@
-import { Bell, Check, Palette, Plus, Settings, WifiOff } from 'lucide-react';
+import { Bell, Check, Palette, Plus, Settings, Sparkles, WifiOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { PALETTES, type PaletteId } from '../../services/palettes';
 import type { SyncStatusState } from '../../types';
@@ -14,6 +14,7 @@ interface HeaderProps {
   onAddClick?: () => void;
   onSelectPalette: (id: PaletteId) => void;
   onSyncNow: () => void;
+  onOpenAssistant: () => void;
   onOpenInbox: () => void;
   onOpenSettings: () => void;
 }
@@ -28,6 +29,7 @@ export function Header({
   onAddClick,
   onSelectPalette,
   onSyncNow,
+  onOpenAssistant,
   onOpenInbox,
   onOpenSettings,
 }: HeaderProps) {
@@ -117,25 +119,34 @@ export function Header({
         <div className="flex items-center">
           <button
             type="button"
+            onClick={onOpenAssistant}
+            aria-label="Assistant Gemini"
+            className="flex h-11 w-9 items-center justify-center rounded-full text-accent transition active:opacity-50"
+          >
+            <Sparkles className="h-[19px] w-[19px]" strokeWidth={2} />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setPaletteOpen((v) => !v)}
             aria-label="Changer de palette"
             aria-expanded={paletteOpen}
-            className={`flex h-11 w-10 items-center justify-center rounded-full transition active:opacity-50 ${
+            className={`flex h-11 w-9 items-center justify-center rounded-full transition active:opacity-50 ${
               paletteOpen ? 'text-accent' : 'text-accent/90'
             }`}
           >
-            <Palette className="h-[20px] w-[20px]" strokeWidth={1.9} />
+            <Palette className="h-[19px] w-[19px]" strokeWidth={1.9} />
           </button>
 
           <button
             type="button"
             onClick={onOpenInbox}
             aria-label="Inbox Agent"
-            className="relative flex h-11 w-10 items-center justify-center rounded-full text-accent transition active:opacity-50"
+            className="relative flex h-11 w-9 items-center justify-center rounded-full text-accent transition active:opacity-50"
           >
-            <Bell className="h-[20px] w-[20px]" strokeWidth={1.9} />
+            <Bell className="h-[19px] w-[19px]" strokeWidth={1.9} />
             {pendingAgentCount > 0 && (
-              <span className="absolute right-1.5 top-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#FF453A] px-1 text-[10px] font-bold text-white tabular-nums">
+              <span className="absolute right-1 top-2 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#FF453A] px-1 text-[10px] font-bold text-white tabular-nums">
                 {pendingAgentCount}
               </span>
             )}
@@ -145,9 +156,9 @@ export function Header({
             type="button"
             onClick={onOpenSettings}
             aria-label="Réglages"
-            className="flex h-11 w-10 items-center justify-center rounded-full text-accent transition active:opacity-50"
+            className="flex h-11 w-9 items-center justify-center rounded-full text-accent transition active:opacity-50"
           >
-            <Settings className="h-[20px] w-[20px]" strokeWidth={1.9} />
+            <Settings className="h-[19px] w-[19px]" strokeWidth={1.9} />
           </button>
 
           {showAddButton && onAddClick && (
@@ -155,9 +166,9 @@ export function Header({
               type="button"
               onClick={onAddClick}
               aria-label="Nouvelle tâche"
-              className="flex h-11 w-10 items-center justify-center rounded-full text-accent transition active:opacity-50"
+              className="flex h-11 w-9 items-center justify-center rounded-full text-accent transition active:opacity-50"
             >
-              <Plus className="h-[23px] w-[23px]" strokeWidth={2.3} />
+              <Plus className="h-[22px] w-[22px]" strokeWidth={2.3} />
             </button>
           )}
         </div>
