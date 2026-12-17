@@ -25,7 +25,37 @@ function toOptStr(val: unknown): string | undefined {
 function toBool(val: unknown): boolean {
   if (typeof val === 'boolean') return val;
   if (typeof val === 'number') return val !== 0;
-  return String(val).trim().toLowerCase() === 'true';
+  const s = String(val ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return ['true', 'oui', 'vrai', 'fait', 'faite', 'done', 'x', '1'].includes(s);
+}
+
+function normalizeTaskCategory(val: unknown): TaskCategory {
+  const raw = toStr(val).trim();
+  const s = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (s.includes('etud')) return 'Études';
+  if (s.includes('carri') || s.includes('projet')) return 'Carrière';
+  if (s.includes('admin') || s.includes('financ')) return 'Admin & Finances';
+  if (s.includes('idee')) return 'Idées';
+  if (s.includes('sport')) return 'Sport';
+  return 'Perso';
+}
+
+function normalizeTaskPriority(val: unknown): TaskPriority {
+  const s = toStr(val)
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (['high', 'haute', 'haut', 'urgente', 'urgent', 'elevee'].includes(s)) return 'high';
+  if (['low', 'basse', 'bas', 'faible'].includes(s)) return 'low';
+  return 'medium';
 }
 
 function toNum(val: unknown, fallback = 0): number {
@@ -71,21 +101,8 @@ export function deserializeRecord(
 
   switch (sheet) {
     case 'Tasks': {
-      const cat = toStr(row.category) as TaskCategory;
-      const validCat: TaskCategory = [
-        'Études',
-        'Carrière',
-        'Admin & Finances',
-        'Perso',
-        'Sport',
-        'Idées',
-      ].includes(cat)
-        ? cat
-        : 'Perso';
-      const prio = toStr(row.priority) as TaskPriority;
-      const validPrio: TaskPriority = ['high', 'medium', 'low'].includes(prio)
-        ? prio
-        : 'medium';
+      const validCat = normalizeTaskCategory(row.category);
+      const validPrio = normalizeTaskPriority(row.priority);
 
       const parsedDate = toDateStr(row.date);
       const isCompleted = toBool(row.completed);

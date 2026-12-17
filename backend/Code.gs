@@ -1,15 +1,16 @@
 /**
- * Cadence PWA — Google Apps Script REST Backend
+ * Cadence PWA — Google Apps Script REST Backend (Compatible PWA + App Gemini)
  *
- * Onglets gérés : Tasks, Workouts, Goals, HealthCheckins, AgentActions
+ * Onglets principaux : Tasks, Workouts, Goals, HealthCheckins, AgentActions
+ * Onglets Gemini / IA : Guide_Gemini, Saisie_Sport_IA
  *
- * Configuration recommandée :
- * 1. Exécuter `setupSheets()` une fois depuis l'éditeur Apps Script.
- * 2. Définir la propriété de script `API_TOKEN` (Paramètres du projet > Propriétés du script)
- *    ou modifier FALLBACK_API_TOKEN ci-dessous.
- * 3. Déployer > Nouveau déploiement > Application Web :
- *    - Exécuter en tant que : Moi
- *    - Qui a accès : Tout le monde
+ * Fonctionnalités clés pour Gemini :
+ * - Tolérance FR/EN sur priority, category, completed et status.
+ * - Auto-génération d'ID et d'horodatage si Gemini ajoute une ligne sans `id`.
+ * - Onglet `Saisie_Sport_IA` : permet à Gemini d'ajouter des séries à plat
+ *   qui sont fusionnées automatiquement dans `Workouts` (exercises_json).
+ * - Endpoints haut niveau (?action=summary, POST action=add_task | complete_task |
+ *   add_idea | repay_debt | log_set | add_agent_action).
  */
 
 var FALLBACK_API_TOKEN = 'CHANGE_ME_SECRET_TOKEN';
@@ -74,6 +75,50 @@ var SHEET_SCHEMAS = {
   ],
 };
 
+var HELPER_SCHEMAS = {
+  Guide_Gemini: ['Onglet', 'Rôle', 'Colonnes clés', 'Valeurs autorisées / Exemple'],
+  Saisie_Sport_IA: ['date', 'seance', 'exercice', 'poids_kg', 'reps', 'traite'],
+};
+
+var GUIDE_GEMINI_ROWS = [
+  [
+    'Tasks',
+    'Tâches du jour, À planifier (Inbox) et Boîte à idées',
+    'id, title, date, time_block, priority, category, completed',
+    "Laisser `id` vide (auto-généré). `date` = YYYY-MM-DD, ou vide \"\" pour À planifier. `priority`: high | medium | low. `category`: Études | Carrière | Admin & Finances | Perso | Sport | Idées. `completed`: FALSE | TRUE.",
+  ],
+  [
+    'Goals',
+    'Objectifs chiffrés et Dettes à rembourser',
+    'id, title, category, current_value, target_value, unit, status',
+    "Pour les dettes, `category` = Dettes, `current_value` = montant déjà remboursé (€), `target_value` = total dû (€). `status`: active | completed | paused.",
+  ],
+  [
+    'Saisie_Sport_IA',
+    'Journal simplifié pour ajouter des séries de musculation',
+    'date, seance, exercice, poids_kg, reps, traite',
+    "Ajouter une ligne par série (ex: 2026-12-17 | Pecs / Dos | Dips lestés (buste penché) | 45 | 6). Laisser `traite` vide : la prochaine synchro PWA la fusionne dans Workouts et passe `traite` à OUI.",
+  ],
+  [
+    'Workouts',
+    'Séances complètes (générées par la PWA ou Saisie_Sport_IA)',
+    'id, date, title, exercises_json, notes',
+    "Ne pas éditer `exercises_json` à la main : passer par `Saisie_Sport_IA` pour ajouter des séries.",
+  ],
+  [
+    'AgentActions',
+    'Propositions IA à valider dans la cloche (Inbox Agent V3)',
+    'id, type, title, payload_json, status',
+    "Laisser `id` vide, `type` ex: gmail_send, `status` = pending. L'utilisateur approuve ou rejette depuis la PWA.",
+  ],
+  [
+    'HealthCheckins',
+    'Check-ins bien-être & Apple Santé (V2)',
+    'id, date, sleep_hours, steps, status_tag, energy_score, notes',
+    'Une ligne par jour (`date` = YYYY-MM-DD).',
+  ],
+];
+
 function getExpectedToken_() {
   var prop = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
   return (prop && String(prop).trim()) || FALLBACK_API_TOKEN;
@@ -90,16 +135,92 @@ function jsonResponse_(payload) {
   );
 }
 
+function formatDateToday_() {
+  var tz = Session.getScriptTimeZone() || 'Europe/Paris';
+  return Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+}
+
+function stripAccentsLower_(val) {
+  var s = String(val || '').trim().toLowerCase();
+  if (typeof s.normalize === 'function') {
+    s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+  return s;
+}
+
+function normalizePriority_(val) {
+  var s = stripAccentsLower_(val);
+  if (s === 'high' || s === 'haute' || s === 'haut' || s === 'urgente' || s === 'urgent' || s === 'elevee' || s === 'p1') {
+    return 'high';
+  }
+  if (s === 'low' || s === 'basse' || s === 'bas' || s === 'faible' || s === 'p3') {
+    return 'low';
+  }
+  return 'medium';
+}
+
+function normalizeBool_(val) {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  var s = stripAccentsLower_(val);
+  return s === 'true' || s === 'oui' || s === 'vrai' || s === 'fait' || s === 'faite' || s === 'done' || s === 'x' || s === '1';
+}
+
+function normalizeCategory_(val) {
+  var s = stripAccentsLower_(val);
+  if (!s) return 'Perso';
+  if (s.indexOf('etud') !== -1 || s.indexOf('cours') !== -1 || s.indexOf('master') !== -1) return 'Études';
+  if (s.indexOf('carri') !== -1 || s.indexOf('projet') !== -1 || s.indexOf('travail') !== -1 || s.indexOf('stage') !== -1 || s.indexOf('taff') !== -1) return 'Carrière';
+  if (s.indexOf('admin') !== -1 || s.indexOf('financ') !== -1 || s.indexOf('banque') !== -1) return 'Admin & Finances';
+  if (s.indexOf('idee') !== -1 || s.indexOf('envie') !== -1) return 'Idées';
+  if (s.indexOf('sport') !== -1 || s.indexOf('muscu') !== -1) return 'Sport';
+  if (s.indexOf('dette') !== -1) return 'Dettes';
+  if (s.indexOf('perso') !== -1) return 'Perso';
+  return String(val).trim();
+}
+
+function normalizeStatus_(sheetName, val, completedBool) {
+  var s = stripAccentsLower_(val);
+  if (sheetName === 'Goals') {
+    if (s === 'completed' || s === 'atteint' || s === 'termine' || s === 'terminee' || s === 'rembourse') return 'completed';
+    if (s === 'paused' || s === 'pause' || s === 'en pause') return 'paused';
+    return 'active';
+  }
+  if (sheetName === 'AgentActions') {
+    if (s === 'approved' || s === 'approuve' || s === 'approuvee' || s === 'valide' || s === 'oui') return 'approved';
+    if (s === 'rejected' || s === 'rejete' || s === 'rejetee' || s === 'refuse' || s === 'non') return 'rejected';
+    if (s === 'executed' || s === 'execute' || s === 'fait') return 'executed';
+    return 'pending';
+  }
+  return completedBool ? 'done' : 'active';
+}
+
+function makeAutoId_(prefix, rowNumber) {
+  return 'ai-' + prefix + '-' + rowNumber + '-' + String(Date.now()).slice(-6);
+}
+
 /**
- * Crée les 5 onglets et leurs colonnes s'ils n'existent pas encore.
+ * Crée les 5 onglets principaux + Guide_Gemini + Saisie_Sport_IA s'ils n'existent pas.
  */
 function setupSheets() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheetNames = Object.keys(SHEET_SCHEMAS);
+  var allSchemas = {};
+  var mainNames = Object.keys(SHEET_SCHEMAS);
+  var helperNames = Object.keys(HELPER_SCHEMAS);
+  var i;
 
-  for (var i = 0; i < sheetNames.length; i++) {
+  for (i = 0; i < mainNames.length; i++) {
+    allSchemas[mainNames[i]] = SHEET_SCHEMAS[mainNames[i]];
+  }
+  for (i = 0; i < helperNames.length; i++) {
+    allSchemas[helperNames[i]] = HELPER_SCHEMAS[helperNames[i]];
+  }
+
+  var sheetNames = Object.keys(allSchemas);
+
+  for (i = 0; i < sheetNames.length; i++) {
     var name = sheetNames[i];
-    var headers = SHEET_SCHEMAS[name];
+    var headers = allSchemas[name];
     var sheet = ss.getSheetByName(name);
 
     if (!sheet) {
@@ -112,11 +233,10 @@ function setupSheets() {
       sheet
         .getRange(1, 1, 1, headers.length)
         .setFontWeight('bold')
-        .setBackground('#141821')
+        .setBackground('#1C1C1E')
         .setFontColor('#FFFFFF');
     }
 
-    // Format text-sensitive columns (date, time_block, exercises_json, payload_json) as plain text
     for (var c = 0; c < headers.length; c++) {
       var colName = headers[c];
       if (
@@ -130,6 +250,13 @@ function setupSheets() {
         sheet.getRange(2, c + 1, Math.max(1, sheet.getMaxRows() - 1), 1).setNumberFormat('@');
       }
     }
+  }
+
+  var guideSheet = ss.getSheetByName('Guide_Gemini');
+  if (guideSheet && guideSheet.getLastRow() <= 1) {
+    guideSheet
+      .getRange(2, 1, GUIDE_GEMINI_ROWS.length, HELPER_SCHEMAS.Guide_Gemini.length)
+      .setValues(GUIDE_GEMINI_ROWS);
   }
 
   return 'Setup complete: ' + sheetNames.join(', ');
@@ -157,8 +284,7 @@ function normalizeCellValue_(header, val) {
   }
 
   if (header === 'completed') {
-    if (typeof val === 'boolean') return val;
-    return String(val).toLowerCase() === 'true';
+    return normalizeBool_(val);
   }
 
   return val;
@@ -174,28 +300,288 @@ function readSheetRows_(sheetName) {
   var rawHeaders = sheet.getRange(1, 1, 1, width).getValues()[0];
   var values = sheet.getRange(2, 1, lastRow - 1, width).getValues();
   var rows = [];
+  var nowIso = new Date().toISOString();
+
+  var colIndexMap = {};
+  for (var hIdx = 0; hIdx < rawHeaders.length; hIdx++) {
+    var hKey = String(rawHeaders[hIdx] || '').trim();
+    if (hKey) colIndexMap[hKey] = hIdx;
+  }
 
   for (var r = 0; r < values.length; r++) {
     var rowArr = values[r];
     var obj = {};
-    var hasId = false;
 
     for (var c = 0; c < rawHeaders.length; c++) {
       var key = String(rawHeaders[c] || '').trim();
       if (!key) continue;
-      var normalized = normalizeCellValue_(key, rowArr[c]);
-      obj[key] = normalized;
-      if (key === 'id' && String(normalized).trim() !== '') {
-        hasId = true;
-      }
+      obj[key] = normalizeCellValue_(key, rowArr[c]);
     }
 
-    if (hasId) {
-      rows.push(obj);
+    var idVal = String(obj.id || '').trim();
+    var hasMeaningfulContent = false;
+    if (sheetName === 'Tasks' || sheetName === 'Goals' || sheetName === 'AgentActions') {
+      hasMeaningfulContent = String(obj.title || '').trim() !== '';
+    } else if (sheetName === 'Workouts' || sheetName === 'HealthCheckins') {
+      hasMeaningfulContent = String(obj.date || '').trim() !== '';
     }
+
+    if (!idVal && !hasMeaningfulContent) {
+      continue;
+    }
+
+    // Auto-génération d'ID & normalisation pour les lignes ajoutées à la main / par Gemini
+    var sheetRowNum = r + 2;
+    var dirtyRow = false;
+
+    if (!idVal && hasMeaningfulContent) {
+      idVal = makeAutoId_(sheetName.toLowerCase().slice(0, 4), sheetRowNum);
+      obj.id = idVal;
+      dirtyRow = true;
+    }
+
+    if (sheetName === 'Tasks') {
+      var normCat = normalizeCategory_(obj.category);
+      var normPrio = normalizePriority_(obj.priority);
+      var normDone = normalizeBool_(obj.completed);
+      if (obj.category !== normCat) {
+        obj.category = normCat;
+        dirtyRow = true;
+      }
+      if (obj.priority !== normPrio) {
+        obj.priority = normPrio;
+        dirtyRow = true;
+      }
+      if (obj.completed !== normDone) {
+        obj.completed = normDone;
+        dirtyRow = true;
+      }
+      if (!obj.created_at) {
+        obj.created_at = nowIso;
+        dirtyRow = true;
+      }
+      if (!obj.updated_at) {
+        obj.updated_at = nowIso;
+        dirtyRow = true;
+      }
+    } else if (sheetName === 'Goals') {
+      var normGoalCat = normalizeCategory_(obj.category || 'Perso');
+      var normGoalStatus = normalizeStatus_('Goals', obj.status, false);
+      if (obj.category !== normGoalCat) {
+        obj.category = normGoalCat;
+        dirtyRow = true;
+      }
+      if (obj.status !== normGoalStatus) {
+        obj.status = normGoalStatus;
+        dirtyRow = true;
+      }
+      if (obj.current_value === '' || obj.current_value === undefined) {
+        obj.current_value = 0;
+        dirtyRow = true;
+      }
+      if (!obj.updated_at) {
+        obj.updated_at = nowIso;
+        dirtyRow = true;
+      }
+    } else if (sheetName === 'AgentActions') {
+      var normActionStatus = normalizeStatus_('AgentActions', obj.status, false);
+      if (obj.status !== normActionStatus) {
+        obj.status = normActionStatus;
+        dirtyRow = true;
+      }
+      if (!obj.created_at) {
+        obj.created_at = nowIso;
+        dirtyRow = true;
+      }
+    } else if (!obj.updated_at) {
+      obj.updated_at = nowIso;
+      dirtyRow = true;
+    }
+
+    if (dirtyRow) {
+      var writeValues = [];
+      for (var wc = 0; wc < headers.length; wc++) {
+        writeValues.push(toSheetCell_(headers[wc], obj[headers[wc]]));
+      }
+      sheet.getRange(sheetRowNum, 1, 1, headers.length).setValues([writeValues]);
+    }
+
+    rows.push(obj);
   }
 
   return rows;
+}
+
+/**
+ * Fusionne les nouvelles séries ajoutées dans `Saisie_Sport_IA` (traite !== 'OUI')
+ * vers l'onglet `Workouts` (`exercises_json`) automatiquement.
+ */
+function processAiSportLog_() {
+  var logSheet = ensureSheet_('Saisie_Sport_IA');
+  var lastRow = logSheet.getLastRow();
+  if (lastRow <= 1) return 0;
+
+  var rows = logSheet.getRange(2, 1, lastRow - 1, 6).getValues();
+  var workoutsSheet = ensureSheet_('Workouts');
+  var existingWorkouts = readSheetRows_('Workouts');
+  var nowIso = new Date().toISOString();
+  var mergedCount = 0;
+
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var rawDate = r[0];
+    var seance = String(r[1] || '').trim() || 'Séance IA';
+    var exercice = String(r[2] || '').trim();
+    var poids = r[3] === '' || r[3] === null || r[3] === undefined ? 0 : Number(String(r[3]).replace(',', '.'));
+    var reps = r[4] === '' || r[4] === null || r[4] === undefined ? 0 : parseInt(r[4], 10);
+    var traite = String(r[5] || '').trim().toUpperCase();
+
+    if (traite === 'OUI' || !exercice) continue;
+
+    var dateKey = rawDate ? String(normalizeCellValue_('date', rawDate)).trim() : formatDateToday_();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      dateKey = formatDateToday_();
+    }
+
+    var targetWk = null;
+    for (var w = 0; w < existingWorkouts.length; w++) {
+      if (
+        String(existingWorkouts[w].date) === dateKey &&
+        stripAccentsLower_(existingWorkouts[w].title) === stripAccentsLower_(seance)
+      ) {
+        targetWk = existingWorkouts[w];
+        break;
+      }
+    }
+
+    if (!targetWk) {
+      targetWk = {
+        id: 'wk-ai-' + dateKey + '-' + (i + 1) + '-' + String(Date.now()).slice(-4),
+        date: dateKey,
+        title: seance,
+        template_id: '',
+        started_at: dateKey + 'T18:00:00.000Z',
+        finished_at: dateKey + 'T18:45:00.000Z',
+        duration_sec: 2700,
+        exercises_json: '[]',
+        notes: 'Séance complétée via Gemini / Saisie_Sport_IA',
+        updated_at: nowIso,
+      };
+      existingWorkouts.push(targetWk);
+    }
+
+    var exercises = [];
+    try {
+      exercises = JSON.parse(targetWk.exercises_json || '[]');
+      if (!Array.isArray(exercises)) exercises = [];
+    } catch (e) {
+      exercises = [];
+    }
+
+    var targetEx = null;
+    for (var exIdx = 0; exIdx < exercises.length; exIdx++) {
+      if (stripAccentsLower_(exercises[exIdx].name) === stripAccentsLower_(exercice)) {
+        targetEx = exercises[exIdx];
+        break;
+      }
+    }
+
+    if (!targetEx) {
+      targetEx = {
+        id: 'ex-ai-' + (exercises.length + 1) + '-' + String(Date.now()).slice(-4),
+        name: exercice,
+        sets: [],
+      };
+      exercises.push(targetEx);
+    }
+
+    targetEx.sets.push({
+      id: 's-ai-' + (targetEx.sets.length + 1) + '-' + String(Date.now()).slice(-4),
+      weight_kg: isNaN(poids) ? 0 : poids,
+      reps: isNaN(reps) ? 0 : reps,
+      completed: true,
+      completed_at: nowIso,
+    });
+
+    targetWk.exercises_json = JSON.stringify(exercises);
+    targetWk.updated_at = nowIso;
+
+    upsertRecordById_(workoutsSheet, 'Workouts', targetWk);
+    logSheet.getRange(i + 2, 6).setValue('OUI');
+    mergedCount++;
+  }
+
+  return mergedCount;
+}
+
+function buildSummaryPayload_() {
+  processAiSportLog_();
+  var today = formatDateToday_();
+  var tasks = readSheetRows_('Tasks');
+  var goals = readSheetRows_('Goals');
+  var workouts = readSheetRows_('Workouts');
+  var agentActions = readSheetRows_('AgentActions');
+
+  var todayTasks = [];
+  var inboxTasks = [];
+  var ideasCount = 0;
+
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i];
+    if (t.category === 'Idées') {
+      if (!t.completed) ideasCount++;
+      continue;
+    }
+    if (!t.date) {
+      if (!t.completed) inboxTasks.push({ id: t.id, title: t.title, category: t.category, priority: t.priority });
+      continue;
+    }
+    if (t.date === today) {
+      todayTasks.push({
+        id: t.id,
+        title: t.title,
+        category: t.category,
+        priority: t.priority,
+        completed: Boolean(t.completed),
+        time_block: t.time_block || '',
+      });
+    }
+  }
+
+  var debts = [];
+  var debtsRemaining = 0;
+  for (var g = 0; g < goals.length; g++) {
+    if (goals[g].category === 'Dettes') {
+      var target = Number(goals[g].target_value) || 0;
+      var curr = Number(goals[g].current_value) || 0;
+      var rem = Math.max(0, target - curr);
+      debtsRemaining += rem;
+      debts.push({ id: goals[g].id, title: goals[g].title, remaining: rem, target: target });
+    }
+  }
+
+  var pendingActions = [];
+  for (var a = 0; a < agentActions.length; a++) {
+    if (agentActions[a].status === 'pending') {
+      pendingActions.push({
+        id: agentActions[a].id,
+        type: agentActions[a].type,
+        title: agentActions[a].title,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    today: today,
+    todayTasks: todayTasks,
+    inboxTasks: inboxTasks,
+    ideasCount: ideasCount,
+    debtsRemaining: debtsRemaining,
+    debts: debts,
+    workoutsCount: workouts.length,
+    pendingAgentActions: pendingActions,
+  };
 }
 
 function doGet(e) {
@@ -210,12 +596,17 @@ function doGet(e) {
     if (action === 'ping') {
       return jsonResponse_({
         ok: true,
-        service: 'Cadence Apps Script',
+        service: 'Cadence Apps Script (Gemini-ready)',
         timestamp: new Date().toISOString(),
       });
     }
 
+    if (action === 'summary') {
+      return jsonResponse_(buildSummaryPayload_());
+    }
+
     if (action === 'bootstrap') {
+      processAiSportLog_();
       var data = {};
       var names = Object.keys(SHEET_SCHEMAS);
       for (var i = 0; i < names.length; i++) {
@@ -244,7 +635,7 @@ function findRowIndexById_(sheet, idColIndex, targetId) {
   var needle = String(targetId).trim();
   for (var i = 0; i < ids.length; i++) {
     if (String(ids[i][0]).trim() === needle) {
-      return i + 2; // 1-based sheet row index
+      return i + 2;
     }
   }
   return -1;
@@ -265,6 +656,158 @@ function toSheetCell_(header, val) {
   return val;
 }
 
+function upsertRecordById_(sheet, sheetName, data) {
+  var headers = SHEET_SCHEMAS[sheetName];
+  var idColIndex = headers.indexOf('id');
+  var rowIndex = idColIndex >= 0 ? findRowIndexById_(sheet, idColIndex, data.id) : -1;
+
+  var rowValues = [];
+  for (var c = 0; c < headers.length; c++) {
+    var h = headers[c];
+    rowValues.push(toSheetCell_(h, data[h]));
+  }
+
+  if (rowIndex > 1) {
+    sheet.getRange(rowIndex, 1, 1, headers.length).setValues([rowValues]);
+  } else {
+    sheet.appendRow(rowValues);
+  }
+}
+
+function handleHighLevelAction_(payload) {
+  var action = String(payload.action || '').trim();
+  var nowIso = new Date().toISOString();
+
+  if (action === 'add_task') {
+    var title = String(payload.title || '').trim();
+    if (!title) return { ok: false, error: 'Missing title' };
+    var task = {
+      id: 'ai-task-' + Date.now(),
+      title: title,
+      date: payload.date ? String(payload.date).trim() : '',
+      time_block: payload.time_block ? String(payload.time_block).trim() : '',
+      priority: normalizePriority_(payload.priority),
+      category: normalizeCategory_(payload.category || 'Perso'),
+      goal_id: payload.goal_id ? String(payload.goal_id).trim() : '',
+      completed: false,
+      completed_at: '',
+      notes: payload.notes ? String(payload.notes).trim() : '',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    upsertRecordById_(ensureSheet_('Tasks'), 'Tasks', task);
+    return { ok: true, action: action, id: task.id, task: task };
+  }
+
+  if (action === 'add_idea') {
+    var ideaTitle = String(payload.title || '').trim();
+    if (!ideaTitle) return { ok: false, error: 'Missing title' };
+    var idea = {
+      id: 'ai-idea-' + Date.now(),
+      title: ideaTitle,
+      date: '',
+      time_block: '',
+      priority: 'low',
+      category: 'Idées',
+      goal_id: '',
+      completed: false,
+      completed_at: '',
+      notes: '',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    upsertRecordById_(ensureSheet_('Tasks'), 'Tasks', idea);
+    return { ok: true, action: action, id: idea.id };
+  }
+
+  if (action === 'complete_task') {
+    var tasksSheet = ensureSheet_('Tasks');
+    var allTasks = readSheetRows_('Tasks');
+    var idNeedle = String(payload.id || '').trim();
+    var titleNeedle = stripAccentsLower_(payload.title_match || '');
+    var matched = null;
+    for (var i = 0; i < allTasks.length; i++) {
+      if (idNeedle && allTasks[i].id === idNeedle) {
+        matched = allTasks[i];
+        break;
+      }
+      if (titleNeedle && !allTasks[i].completed && stripAccentsLower_(allTasks[i].title).indexOf(titleNeedle) !== -1) {
+        matched = allTasks[i];
+        break;
+      }
+    }
+    if (!matched) return { ok: false, error: 'Task not found' };
+    matched.completed = true;
+    matched.completed_at = nowIso;
+    matched.updated_at = nowIso;
+    upsertRecordById_(tasksSheet, 'Tasks', matched);
+    return { ok: true, action: action, id: matched.id, title: matched.title };
+  }
+
+  if (action === 'repay_debt') {
+    var goalsSheet = ensureSheet_('Goals');
+    var allGoals = readSheetRows_('Goals');
+    var targetNeedle = stripAccentsLower_(payload.target_match || '');
+    var amount = Number(String(payload.amount || 0).replace(',', '.'));
+    if (!targetNeedle || isNaN(amount) || amount <= 0) {
+      return { ok: false, error: 'Invalid target_match or amount' };
+    }
+    var debt = null;
+    for (var g = 0; g < allGoals.length; g++) {
+      if (allGoals[g].category === 'Dettes' && stripAccentsLower_(allGoals[g].title).indexOf(targetNeedle) !== -1) {
+        debt = allGoals[g];
+        break;
+      }
+    }
+    if (!debt) return { ok: false, error: 'Debt not found' };
+    var nextVal = Math.min(Number(debt.target_value) || 0, (Number(debt.current_value) || 0) + amount);
+    debt.current_value = Math.round(nextVal * 10) / 10;
+    debt.status = debt.current_value >= Number(debt.target_value) ? 'completed' : 'active';
+    debt.updated_at = nowIso;
+    upsertRecordById_(goalsSheet, 'Goals', debt);
+    return { ok: true, action: action, id: debt.id, current_value: debt.current_value, target_value: debt.target_value };
+  }
+
+  if (action === 'log_set') {
+    var exercice = String(payload.exercice || '').trim();
+    if (!exercice) return { ok: false, error: 'Missing exercice' };
+    var logSheet = ensureSheet_('Saisie_Sport_IA');
+    logSheet.appendRow([
+      payload.date ? String(payload.date).trim() : formatDateToday_(),
+      payload.seance ? String(payload.seance).trim() : 'Séance IA',
+      exercice,
+      payload.weight_kg !== undefined && payload.weight_kg !== null ? Number(payload.weight_kg) : 0,
+      payload.reps !== undefined && payload.reps !== null ? parseInt(payload.reps, 10) : 0,
+      '',
+    ]);
+    var merged = processAiSportLog_();
+    return { ok: true, action: action, merged: merged };
+  }
+
+  if (action === 'add_agent_action') {
+    var actTitle = String(payload.title || '').trim();
+    if (!actTitle) return { ok: false, error: 'Missing title' };
+    var rawPayload =
+      typeof payload.payload_json === 'string'
+        ? payload.payload_json
+        : JSON.stringify(payload.payload_json || {});
+    var act = {
+      id: 'ai-act-' + Date.now(),
+      type: payload.type ? String(payload.type).trim() : 'assistant_proposal',
+      title: actTitle,
+      payload_json: rawPayload,
+      scheduled_at: payload.scheduled_at ? String(payload.scheduled_at) : nowIso,
+      status: 'pending',
+      created_at: nowIso,
+      resolved_at: '',
+    };
+    upsertRecordById_(ensureSheet_('AgentActions'), 'AgentActions', act);
+    return { ok: true, action: action, id: act.id };
+  }
+
+  return { ok: false, error: 'Unknown action: ' + action };
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
@@ -275,6 +818,10 @@ function doPost(e) {
 
     if (!isTokenValid_(payload.token)) {
       return jsonResponse_({ ok: false, error: 'Unauthorized: invalid token' });
+    }
+
+    if (payload.action) {
+      return jsonResponse_(handleHighLevelAction_(payload));
     }
 
     var operations = Array.isArray(payload.operations) ? payload.operations : [];
@@ -294,9 +841,8 @@ function doPost(e) {
       var idColIndex = headers.indexOf('id');
       if (idColIndex === -1) continue;
 
-      var rowIndex = findRowIndexById_(sheet, idColIndex, entityId);
-
       if (opItem.op === 'delete') {
+        var rowIndex = findRowIndexById_(sheet, idColIndex, entityId);
         if (rowIndex > 1) {
           sheet.deleteRow(rowIndex);
         }
@@ -304,18 +850,7 @@ function doPost(e) {
         continue;
       }
 
-      // upsert
-      var rowValues = [];
-      for (var c = 0; c < headers.length; c++) {
-        var h = headers[c];
-        rowValues.push(toSheetCell_(h, data[h]));
-      }
-
-      if (rowIndex > 1) {
-        sheet.getRange(rowIndex, 1, 1, headers.length).setValues([rowValues]);
-      } else {
-        sheet.appendRow(rowValues);
-      }
+      upsertRecordById_(sheet, sheetName, data);
       processed++;
     }
 
@@ -401,31 +936,26 @@ function seedMyRealData() {
   }
 
   var tasks = [
-    // Études
     makeTask_('task-etudes-1', "Envoyer le compte rendu d'ESE Info Python (antenne GRAVES)", 'Études', 'high', today),
     makeTask_('task-etudes-2', "Mail à Bouter pour Uppsala à propos de l'agreement avec l'Université de Bordeaux", 'Études', 'high', today),
     makeTask_('task-etudes-3', "Envoyer des mails aux masters auxquels je suis censé être inéligible (ECTS) pour confirmer si c'est vraiment mort", 'Études', 'high', today),
     makeTask_('task-etudes-4', 'Révisions de Maths', 'Études', 'medium', today),
     makeTask_('task-etudes-5', 'Aller au CMI', 'Études', 'medium', today),
 
-    // Carrière
     makeTask_('task-carriere-1', 'Finaliser le stage', 'Carrière', 'high', today),
     makeTask_('task-carriere-2', 'Trouver un taff (Leclerc, Intermarché, intérim, EHPAD pour le truc de Pierre, boulangerie)', 'Carrière', 'high', today),
     makeTask_('task-carriere-3', "Regarder le programme V.I.E pour un métier à l'étranger", 'Carrière', 'low', today),
 
-    // Admin & Finances
     makeTask_('task-admin-1', 'Virement à Didi : 36 € (raclette)', 'Admin & Finances', 'high', today),
     makeTask_('task-admin-2', 'Passer à la banque', 'Admin & Finances', 'medium', today),
     makeTask_('task-admin-3', 'Faire les papiers du permis', 'Admin & Finances', 'medium', today),
     makeTask_('task-admin-4', 'Vendre habits et lisseur sur Vinted', 'Admin & Finances', 'low', today),
     makeTask_('task-admin-5', "Se renseigner sur l'investissement", 'Admin & Finances', 'low', today),
 
-    // Perso
     makeTask_('task-perso-1', 'Cadeaux de Noël', 'Perso', 'high', today),
     makeTask_('task-perso-2', 'Aller se faire tester', 'Perso', 'high', today),
     makeTask_('task-perso-3', 'Préparer le voyage Asie été 2027', 'Perso', 'low', today),
 
-    // Boîte à idées
     makeTask_('idea-1', 'Aller se balader avec France', 'Idées', 'low', ''),
     makeTask_('idea-2', 'Cuisiner', 'Idées', 'low', ''),
     makeTask_('idea-3', 'Aller pique-niquer à la plage', 'Idées', 'low', ''),

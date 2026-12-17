@@ -44,6 +44,7 @@ npm run dev
 
 ---
 
-## Architecture V2 / V3 prête à l'emploi
+## Architecture V2 / V3 & Connexion Gemini
+- **Parler à Gemini pour modifier l'app :** consulte [GEMINI_GUIDE.md](GEMINI_GUIDE.md) (Gem prêt à l'emploi + onglets `Guide_Gemini` et `Saisie_Sport_IA` + endpoints REST).
 - **V2 (Bien-être, Apple Santé & Web Push) :** table IndexedDB `healthCheckins`, onglet `HealthCheckins`, et listeners `push` / `notificationclick` déjà câblés dans `src/sw.ts`.
 - **V3 (Inbox Agent IA) :** table `agentActions`, onglet `AgentActions`, et panneau de validation **Approuver / Rejeter** accessible via la cloche dans le header.
