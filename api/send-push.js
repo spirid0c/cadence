@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
-import webpush from 'web-push';
+import * as webpushMod from 'web-push';
+
+const webpush = webpushMod.default ?? webpushMod;
 
 function safeEqual(a, b) {
   const bufA = Buffer.from(String(a || ''), 'utf8');
