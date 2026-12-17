@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Cadence" />
+    <meta name="theme-color" content="#000000" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>Cadence</title>
+    <script>
+      (function () {
+        try {
+          var bgMap = {
+            'ios-blue': '#000000',
+            'apple-fitness': '#000000',
+            titanium: '#000000',
+          };
+          var palette = localStorage.getItem('cadence_palette_v2') || 'ios-blue';
+          if (!bgMap[palette]) palette = 'ios-blue';
+          document.documentElement.dataset.palette = palette;
+
+          var theme = localStorage.getItem('cadence_theme');
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (theme === 'light') {
+            document.documentElement.classList.remove('dark');
+            if (meta) meta.setAttribute('content', '#F2F2F7');
+          } else {
+            document.documentElement.classList.add('dark');
+            if (meta) meta.setAttribute('content', bgMap[palette]);
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-bg-light text-slate-900 dark:bg-bg-dark dark:text-white antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

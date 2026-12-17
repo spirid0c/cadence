@@ -1,0 +1,177 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-bg-dark: 0 0 0;
+    --color-card-dark: 28 28 30;
+    --color-fill-dark: 44 44 46;
+    --color-line-dark: 56 56 58;
+    --color-bg-light: 242 242 247;
+    --color-card-light: 255 255 255;
+    --color-fill-light: 229 229 234;
+    --color-line-light: 198 198 200;
+    --color-accent: 0 122 255;
+    --color-accent-fg: 255 255 255;
+    --color-success: 52 199 89;
+  }
+
+  :root.dark {
+    --color-accent: 10 132 255;
+    --color-accent-fg: 255 255 255;
+    --color-success: 48 209 88;
+  }
+
+  /* Apple 1. iOS Natif (Default) */
+  :root[data-palette='ios-blue'] {
+    --color-accent: 0 122 255;
+    --color-accent-fg: 255 255 255;
+    --color-success: 52 199 89;
+  }
+  :root.dark[data-palette='ios-blue'] {
+    --color-bg-dark: 0 0 0;
+    --color-card-dark: 28 28 30;
+    --color-fill-dark: 44 44 46;
+    --color-line-dark: 56 56 58;
+    --color-accent: 10 132 255;
+    --color-accent-fg: 255 255 255;
+    --color-success: 48 209 88;
+  }
+
+  /* Apple 2. Apple Fitness */
+  :root[data-palette='apple-fitness'] {
+    --color-accent: 62 168 0;
+    --color-accent-fg: 255 255 255;
+    --color-success: 52 199 89;
+  }
+  :root.dark[data-palette='apple-fitness'] {
+    --color-bg-dark: 0 0 0;
+    --color-card-dark: 28 28 30;
+    --color-fill-dark: 44 44 46;
+    --color-line-dark: 56 56 58;
+    --color-accent: 166 255 0;
+    --color-accent-fg: 0 0 0;
+    --color-success: 166 255 0;
+  }
+
+  /* Apple 3. 15 Pro Titanium */
+  :root[data-palette='titanium'] {
+    --color-accent: 72 70 66;
+    --color-accent-fg: 255 255 255;
+    --color-success: 52 199 89;
+  }
+  :root.dark[data-palette='titanium'] {
+    --color-bg-dark: 0 0 0;
+    --color-card-dark: 28 28 30;
+    --color-fill-dark: 44 44 46;
+    --color-line-dark: 56 56 58;
+    --color-accent: 212 207 199;
+    --color-accent-fg: 0 0 0;
+    --color-success: 48 209 88;
+  }
+
+  html,
+  body {
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
+      system-ui, sans-serif;
+  }
+
+  html {
+    background-color: rgb(var(--color-bg-light));
+  }
+
+  html.dark {
+    background-color: rgb(var(--color-bg-dark));
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+.font-rounded {
+  font-family: ui-rounded, 'SF Pro Rounded', -apple-system, BlinkMacSystemFont,
+    system-ui, sans-serif;
+}
+
+.ios-group {
+  @apply rounded-2xl bg-card-light dark:bg-card-dark overflow-hidden;
+}
+
+.surface-card {
+  @apply rounded-2xl bg-card-light dark:bg-card-dark overflow-hidden;
+}
+
+.ios-hairline {
+  @apply h-[0.5px] bg-line-light/70 dark:bg-[#545458]/65;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes check-pop {
+  0% {
+    transform: scale(0.84);
+  }
+  55% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-check-pop {
+  animation: check-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 180ms ease-out;
+}
+
+@keyframes ios-blade {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.15;
+  }
+}
+
+.animate-ios-blade {
+  animation: ios-blade 800ms linear infinite;
+}
