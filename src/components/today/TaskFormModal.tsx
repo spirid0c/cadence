@@ -1,7 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Goal, Task, TaskCategory, TaskPriority } from '../../types';
-import { addDays, toDateKey } from '../../utils/date';
+import { addDays, formatTimeBlock, toDateKey } from '../../utils/date';
 import { generateId } from '../../utils/id';
 import { ModalSheet } from '../layout/ModalSheet';
 
@@ -55,7 +55,7 @@ export function TaskFormModal({
     if (initialTask) {
       setTitle(initialTask.title);
       setDate(initialTask.date);
-      setTimeBlock(initialTask.time_block);
+      setTimeBlock(formatTimeBlock(initialTask.time_block));
       setCategory(initialTask.category === 'Idées' ? 'Perso' : initialTask.category);
       setPriority(initialTask.priority);
       setGoalId(initialTask.goal_id ?? '');

@@ -199,6 +199,22 @@ function makeAutoId_(prefix, rowNumber) {
   return 'ai-' + prefix + '-' + rowNumber + '-' + String(Date.now()).slice(-6);
 }
 
+function normalizeTimeBlock(val) {
+  if (val === null || val === undefined || val === '') return '';
+  var tz = Session.getScriptTimeZone() || 'Europe/Paris';
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, tz, 'HH:mm');
+  }
+  var s = String(val).trim();
+  if (/^1899-12-/.test(s)) {
+    var parsed = new Date(s);
+    if (!isNaN(parsed.getTime())) {
+      return Utilities.formatDate(parsed, tz, 'HH:mm');
+    }
+  }
+  return s;
+}
+
 /**
  * Crée les 5 onglets principaux + Guide_Gemini + Saisie_Sport_IA s'ils n'existent pas.
  */
@@ -235,6 +251,10 @@ function setupSheets() {
         .setFontWeight('bold')
         .setBackground('#1C1C1E')
         .setFontColor('#FFFFFF');
+    }
+
+    if (name === 'Tasks') {
+      sheet.getRange('D:D').setNumberFormat('@');
     }
 
     for (var c = 0; c < headers.length; c++) {
@@ -274,6 +294,10 @@ function ensureSheet_(name) {
 
 function normalizeCellValue_(header, val) {
   if (val === null || val === undefined || val === '') return '';
+
+  if (header === 'time_block') {
+    return normalizeTimeBlock(val);
+  }
 
   if (val instanceof Date) {
     var tz = Session.getScriptTimeZone() || 'Europe/Paris';
@@ -643,10 +667,12 @@ function findRowIndexById_(sheet, idColIndex, targetId) {
 
 function toSheetCell_(header, val) {
   if (val === null || val === undefined) return '';
+  if (header === 'time_block') {
+    return normalizeTimeBlock(val);
+  }
   if (
     header === 'id' ||
     header === 'date' ||
-    header === 'time_block' ||
     header === 'deadline' ||
     header === 'exercises_json' ||
     header === 'payload_json'
@@ -667,6 +693,14 @@ function upsertRecordById_(sheet, sheetName, data) {
     rowValues.push(toSheetCell_(h, data[h]));
   }
 
+  var targetRow = rowIndex > 1 ? rowIndex : sheet.getLastRow() + 1;
+  if (sheetName === 'Tasks') {
+    var tbCol = headers.indexOf('time_block');
+    if (tbCol >= 0) {
+      sheet.getRange(targetRow, tbCol + 1).setNumberFormat('@');
+    }
+  }
+
   if (rowIndex > 1) {
     sheet.getRange(rowIndex, 1, 1, headers.length).setValues([rowValues]);
   } else {
@@ -685,7 +719,7 @@ function handleHighLevelAction_(payload) {
       id: 'ai-task-' + Date.now(),
       title: title,
       date: payload.date ? String(payload.date).trim() : '',
-      time_block: payload.time_block ? String(payload.time_block).trim() : '',
+      time_block: normalizeTimeBlock(payload.time_block),
       priority: normalizePriority_(payload.priority),
       category: normalizeCategory_(payload.category || 'Perso'),
       goal_id: payload.goal_id ? String(payload.goal_id).trim() : '',
@@ -910,7 +944,11 @@ function seedMyRealData() {
     var matrix = [];
     for (var i = 0; i < records.length; i++) {
       var row = [];
-      for (var c = 0; c < headers.length; c++) {
+      if (name === 'Tasks') {
+      sheet.getRange('D:D').setNumberFormat('@');
+    }
+
+    for (var c = 0; c < headers.length; c++) {
         row.push(toSheetCell_(headers[c], records[i][headers[c]]));
       }
       matrix.push(row);

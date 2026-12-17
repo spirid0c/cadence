@@ -111,9 +111,25 @@ export function formatTimer(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+export function formatTimeBlock(value?: string): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (/^1899-12-/.test(trimmed)) {
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) {
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    }
+  }
+  return trimmed;
+}
+
 export function parseTimeBlockMinutes(timeBlock?: string): number {
-  if (!timeBlock) return 9999;
-  const match = timeBlock.match(/(\d{1,2})\s*[:hH]\s*(\d{2})?/);
+  const normalized = formatTimeBlock(timeBlock);
+  if (!normalized) return 9999;
+  const match = normalized.match(/(\d{1,2})\s*[:hH]\s*(\d{2})?/);
   if (!match) return 9999;
   const h = Number(match[1]);
   const m = Number(match[2] ?? 0);

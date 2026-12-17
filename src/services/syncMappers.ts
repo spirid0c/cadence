@@ -11,6 +11,7 @@ import type {
   Workout,
   WorkoutExercise,
 } from '../types';
+import { formatTimeBlock } from '../utils/date';
 
 function toStr(val: unknown): string {
   if (val === null || val === undefined) return '';
@@ -111,7 +112,7 @@ export function deserializeRecord(
         id,
         title: toStr(row.title),
         date: parsedDate,
-        time_block: toStr(row.time_block),
+        time_block: formatTimeBlock(toStr(row.time_block)),
         priority: validPrio,
         category: validCat,
         status: isCompleted ? 'done' : !parsedDate ? 'inbox' : 'scheduled',

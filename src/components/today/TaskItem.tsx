@@ -1,6 +1,7 @@
 import { Calendar, Check, ChevronRight, Trash2 } from 'lucide-react';
 import { useRef, useState, type TouchEvent } from 'react';
 import type { Goal, Task, TaskCategory } from '../../types';
+import { formatTimeBlock } from '../../utils/date';
 
 export const CATEGORY_STYLES: Record<
   TaskCategory,
@@ -119,8 +120,9 @@ export function TaskItem({
     }
   };
 
+  const displayTimeBlock = formatTimeBlock(task.time_block);
   const metaParts: string[] = [];
-  if (!hideTimeBlock && task.time_block) metaParts.push(task.time_block);
+  if (!hideTimeBlock && displayTimeBlock) metaParts.push(displayTimeBlock);
   metaParts.push(task.category);
   if (goal) metaParts.push(goal.title);
 
