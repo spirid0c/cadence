@@ -66,6 +66,9 @@ export function App() {
     } else if (shortcut === 'ai-chat') {
       setAssistantOpen(true);
       window.history.replaceState({}, '', window.location.pathname);
+    } else if (shortcut === 'inbox') {
+      setInboxOpen(true);
+      window.history.replaceState({}, '', window.location.pathname);
     }
 
     return cleanup;

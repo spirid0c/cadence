@@ -895,6 +895,14 @@ function handleHighLevelAction_(payload) {
     return { ok: true, action: action, id: act.id };
   }
 
+  if (action === 'push_subscribe') {
+    return handlePushSubscribe_(payload);
+  }
+
+  if (action === 'push_unsubscribe') {
+    return handlePushUnsubscribe_(payload);
+  }
+
   return { ok: false, error: 'Unknown action: ' + action };
 }
 
@@ -1184,9 +1192,12 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'Unauthorized: invalid token' });
     }
 
-    // Run ai_chat outside the global lock during the external Gemini HTTP call
+    // Run ai_chat and push_test outside the global lock during external HTTP calls
     if (payload.action === 'ai_chat') {
       return jsonResponse_(handleAiChat_(payload));
+    }
+    if (payload.action === 'push_test') {
+      return jsonResponse_(handlePushTest_());
     }
 
     var lock = LockService.getScriptLock();
@@ -1478,4 +1489,396 @@ function seedMyRealData() {
     ' reference workouts.';
   Logger.log(summary);
   return summary;
+}
+
+// ============================================================================
+// Web Push Notifications (relais Vercel /api/send-push + trigger 5 minutes)
+// ============================================================================
+
+var DEFAULT_PUSH_RELAY_URL = 'https://cadence-phi-three.vercel.app/api/send-push';
+var PROP_PUSH_SUBS = 'PUSH_SUBSCRIPTIONS';
+var PROP_PUSH_MORNING = 'PUSH_LAST_MORNING_DATE';
+var PROP_PUSH_EVENING = 'PUSH_LAST_EVENING_DATE';
+var PROP_PUSH_AGENT_IDS = 'PUSH_NOTIFIED_AGENT_IDS';
+
+function getPushRelayUrl_() {
+  var prop = PropertiesService.getScriptProperties().getProperty('PUSH_RELAY_URL');
+  return (prop && String(prop).trim()) || DEFAULT_PUSH_RELAY_URL;
+}
+
+function getPushRelayToken_() {
+  var prop = PropertiesService.getScriptProperties().getProperty('PUSH_SECRET');
+  return (prop && String(prop).trim()) || getExpectedToken_();
+}
+
+function getPushSubscriptions_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(PROP_PUSH_SUBS);
+    if (!raw) return [];
+    var parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function savePushSubscriptions_(list) {
+  var trimmed = list.slice(-10);
+  PropertiesService.getScriptProperties().setProperty(PROP_PUSH_SUBS, JSON.stringify(trimmed));
+}
+
+function handlePushSubscribe_(payload) {
+  var sub = payload.subscription || {};
+  var endpoint = sub.endpoint ? String(sub.endpoint).trim() : '';
+  var keys = sub.keys || {};
+  var p256dh = keys.p256dh ? String(keys.p256dh).trim() : '';
+  var auth = keys.auth ? String(keys.auth).trim() : '';
+
+  if (!endpoint || endpoint.indexOf('https://') !== 0 || !p256dh || !auth) {
+    return { ok: false, error: 'Abonnement push invalide.' };
+  }
+
+  var list = getPushSubscriptions_().filter(function (item) {
+    return item && item.endpoint !== endpoint;
+  });
+  list.push({
+    endpoint: endpoint,
+    keys: { p256dh: p256dh, auth: auth },
+    userAgent: payload.userAgent ? String(payload.userAgent).slice(0, 100) : '',
+    updatedAt: new Date().toISOString(),
+  });
+  savePushSubscriptions_(list);
+  return { ok: true, count: list.length };
+}
+
+function handlePushUnsubscribe_(payload) {
+  var endpoint = payload.endpoint ? String(payload.endpoint).trim() : '';
+  if (!endpoint) return { ok: false, error: 'Endpoint manquant.' };
+  var list = getPushSubscriptions_().filter(function (item) {
+    return item && item.endpoint !== endpoint;
+  });
+  savePushSubscriptions_(list);
+  return { ok: true, count: list.length };
+}
+
+function sendWebPush_(notification) {
+  var subs = getPushSubscriptions_();
+  if (subs.length === 0) {
+    return { ok: true, sent: 0, failed: 0 };
+  }
+
+  var relayUrl = getPushRelayUrl_();
+  var token = getPushRelayToken_();
+  var res = UrlFetchApp.fetch(relayUrl, {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    payload: JSON.stringify({
+      token: token,
+      subscriptions: subs.map(function (s) {
+        return { endpoint: s.endpoint, keys: s.keys };
+      }),
+      notification: notification,
+    }),
+  });
+
+  var code = res.getResponseCode();
+  var raw = res.getContentText();
+  var json = null;
+  try {
+    json = JSON.parse(raw);
+  } catch (e) {}
+
+  if (code < 200 || code >= 300 || !json || json.ok === false) {
+    return {
+      ok: false,
+      error: (json && json.error) || 'Erreur relais push (HTTP ' + code + ')',
+    };
+  }
+
+  if (Array.isArray(json.expiredEndpoints) && json.expiredEndpoints.length > 0) {
+    var expiredSet = {};
+    for (var i = 0; i < json.expiredEndpoints.length; i++) {
+      expiredSet[json.expiredEndpoints[i]] = true;
+    }
+    var lock = LockService.getScriptLock();
+    try {
+      lock.waitLock(5000);
+      var cleaned = getPushSubscriptions_().filter(function (item) {
+        return item && !expiredSet[item.endpoint];
+      });
+      savePushSubscriptions_(cleaned);
+    } catch (e) {
+    } finally {
+      try {
+        lock.releaseLock();
+      } catch (e) {}
+    }
+  }
+
+  return json;
+}
+
+function handlePushTest_() {
+  var subs = getPushSubscriptions_();
+  if (subs.length === 0) {
+    return { ok: false, error: 'Aucun appareil abonné. Active d’abord le bouton Push.' };
+  }
+  return sendWebPush_({
+    title: 'Cadence — Notifications actives',
+    body: 'Rappels 15 min avant RDV, mails/IA, brief 8h30 et bilan 19h00.',
+    url: '/',
+    tag: 'cadence-test',
+  });
+}
+
+function parseTimeBlockStart_(tb) {
+  var norm = normalizeTimeBlock(tb);
+  if (!norm) return null;
+  var part = norm.split('-')[0].trim();
+  var m = part.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  var h = parseInt(m[1], 10);
+  var min = parseInt(m[2], 10);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return {
+    str: (h < 10 ? '0' : '') + h + ':' + (min < 10 ? '0' : '') + min,
+    minutes: h * 60 + min,
+  };
+}
+
+function looksLikeMail_(text) {
+  return /\b(e-?mails?|mails?|envoyer|répondre|repondre|gmail)\b/i.test(String(text || ''));
+}
+
+function getNotifiedAgentIds_() {
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(PROP_PUSH_AGENT_IDS);
+    var parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveNotifiedAgentIds_(ids) {
+  PropertiesService.getScriptProperties().setProperty(
+    PROP_PUSH_AGENT_IDS,
+    JSON.stringify(ids.slice(-100))
+  );
+}
+
+/**
+ * Exécutée automatiquement toutes les 5 minutes via setupNotificationTrigger().
+ */
+function checkAndSendReminders() {
+  if (getPushSubscriptions_().length === 0) return;
+
+  var tz = 'Europe/Paris';
+  var now = new Date();
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var hour = parseInt(Utilities.formatDate(now, tz, 'H'), 10);
+  var minute = parseInt(Utilities.formatDate(now, tz, 'm'), 10);
+  var nowMin = hour * 60 + minute;
+
+  var cache = CacheService.getScriptCache();
+  var props = PropertiesService.getScriptProperties();
+
+  var tasks = readSheetRows_('Tasks');
+  var agentActions = readSheetRows_('AgentActions');
+
+  var todayTotal = 0;
+  var todayPending = [];
+  var inboxCount = 0;
+  var urgentMailCount = 0;
+
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i];
+    if (t.category === 'Idées') continue;
+    var done = Boolean(t.completed);
+    if (!done && t.priority === 'high' && looksLikeMail_(t.title)) {
+      urgentMailCount++;
+    }
+    if (!t.date) {
+      if (!done) inboxCount++;
+      continue;
+    }
+    if (t.date === today) {
+      todayTotal++;
+      if (!done) todayPending.push(t);
+    }
+  }
+
+  todayPending.sort(function (a, b) {
+    var sa = parseTimeBlockStart_(a.time_block);
+    var sb = parseTimeBlockStart_(b.time_block);
+    return (sa ? sa.minutes : 9999) - (sb ? sb.minutes : 9999);
+  });
+
+  // 1. Rappel 15 min avant chaque RDV / tâche planifiée avec heure
+  for (var j = 0; j < todayPending.length; j++) {
+    var task = todayPending[j];
+    var start = parseTimeBlockStart_(task.time_block);
+    if (!start) continue;
+    var diff = start.minutes - nowMin;
+    if (diff >= 10 && diff <= 18) {
+      var cacheKey = 'push_rem15_' + today + '_' + task.id;
+      if (cache.get(cacheKey)) continue;
+      var isMail = looksLikeMail_(task.title);
+      var r = sendWebPush_({
+        title: (isMail ? '✉️ ' : '⏰ ') + 'Dans ' + diff + ' min · ' + start.str,
+        body: task.title + (task.category ? ' — ' + task.category : ''),
+        url: '/',
+        tag: 'cadence-task-' + task.id,
+      });
+      if (r.ok && r.sent > 0) {
+        cache.put(cacheKey, '1', 21600);
+      }
+    }
+  }
+
+  // 2. Alertes mails / actions IA en attente (AgentActions)
+  var notifiedIds = getNotifiedAgentIds_();
+  var notifiedSet = {};
+  for (var n = 0; n < notifiedIds.length; n++) notifiedSet[notifiedIds[n]] = true;
+
+  var pendingAgents = [];
+  var idsChanged = false;
+  for (var a = 0; a < agentActions.length; a++) {
+    var act = agentActions[a];
+    if (act.status !== 'pending') continue;
+    pendingAgents.push(act);
+    if (notifiedSet[act.id]) continue;
+    var actMail = looksLikeMail_(act.type + ' ' + act.title);
+    var ar = sendWebPush_({
+      title: actMail ? '✉️ Mail à valider' : '✨ Action IA à valider',
+      body: act.title || 'Une action attend ta confirmation.',
+      url: '/?action=inbox',
+      tag: 'cadence-agent-' + act.id,
+    });
+    if (ar.ok && ar.sent > 0) {
+      notifiedIds.push(act.id);
+      notifiedSet[act.id] = true;
+      idsChanged = true;
+    }
+  }
+  if (idsChanged) saveNotifiedAgentIds_(notifiedIds);
+
+  // 3. Brief du matin (08:30 - 08:44 Europe/Paris)
+  if (nowMin >= 510 && nowMin <= 524 && props.getProperty(PROP_PUSH_MORNING) !== today) {
+    var mTitle =
+      todayPending.length > 0
+        ? '☀️ Bonjour · ' + todayPending.length + ' tâche' + (todayPending.length > 1 ? 's' : '') + " aujourd'hui"
+        : '☀️ Bonjour · ' + inboxCount + ' à planifier';
+    var mParts = [];
+    if (todayPending.length > 0) {
+      var preview = todayPending.slice(0, 2).map(function (item) {
+        var st = parseTimeBlockStart_(item.time_block);
+        return (st ? st.str + ' ' : '') + item.title;
+      });
+      mParts.push(preview.join(' · '));
+    }
+    if (urgentMailCount > 0) {
+      mParts.push(urgentMailCount + ' mail' + (urgentMailCount > 1 ? 's' : '') + ' urgent' + (urgentMailCount > 1 ? 's' : ''));
+    }
+    if (todayPending.length > 0 && inboxCount > 0) {
+      mParts.push(inboxCount + ' en Inbox');
+    }
+    if (pendingAgents.length > 0) {
+      mParts.push(pendingAgents.length + ' action' + (pendingAgents.length > 1 ? 's' : '') + ' IA');
+    }
+    var mr = sendWebPush_({
+      title: mTitle,
+      body: mParts.join(' · ') || 'Bonne journée !',
+      url: '/',
+      tag: 'cadence-morning-' + today,
+      urgency: 'normal',
+    });
+    if (mr.ok && mr.sent > 0) {
+      props.setProperty(PROP_PUSH_MORNING, today);
+    }
+  }
+
+  // 4. Bilan du soir (19:00 - 19:14 Europe/Paris)
+  if (nowMin >= 1140 && nowMin <= 1154 && props.getProperty(PROP_PUSH_EVENING) !== today) {
+    var eTitle = '';
+    var eParts = [];
+    if (todayPending.length > 0) {
+      eTitle =
+        '🌙 ' +
+        todayPending.length +
+        ' tâche' +
+        (todayPending.length > 1 ? 's' : '') +
+        ' restante' +
+        (todayPending.length > 1 ? 's' : '') +
+        ' ce soir';
+      eParts.push(
+        todayPending
+          .slice(0, 2)
+          .map(function (item) {
+            return item.title;
+          })
+          .join(' · ')
+      );
+      if (pendingAgents.length > 0) {
+        eParts.push(pendingAgents.length + ' action' + (pendingAgents.length > 1 ? 's' : '') + ' IA en attente');
+      }
+    } else if (todayTotal > 0) {
+      eTitle = '🌙 Journée terminée · ' + todayTotal + '/' + todayTotal;
+      eParts.push('Toutes tes tâches du jour sont cochées.');
+    } else if (urgentMailCount > 0 || pendingAgents.length > 0) {
+      eTitle = '🌙 Petit rappel du soir';
+      if (urgentMailCount > 0) {
+        eParts.push(urgentMailCount + ' mail' + (urgentMailCount > 1 ? 's' : '') + ' urgent' + (urgentMailCount > 1 ? 's' : ''));
+      }
+      if (pendingAgents.length > 0) {
+        eParts.push(pendingAgents.length + ' action' + (pendingAgents.length > 1 ? 's' : '') + ' IA');
+      }
+    }
+
+    if (eTitle) {
+      var er = sendWebPush_({
+        title: eTitle,
+        body: eParts.join(' · '),
+        url: '/',
+        tag: 'cadence-evening-' + today,
+        urgency: 'normal',
+      });
+      if (er.ok && er.sent > 0) {
+        props.setProperty(PROP_PUSH_EVENING, today);
+      }
+    } else {
+      props.setProperty(PROP_PUSH_EVENING, today);
+    }
+  }
+}
+
+/**
+ * À exécuter UNE SEULE FOIS dans l'éditeur Apps Script pour activer les rappels toutes les 5 min.
+ */
+function setupNotificationTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'checkAndSendReminders') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger('checkAndSendReminders').timeBased().everyMinutes(5).create();
+  var msg = 'Déclencheur checkAndSendReminders créé (toutes les 5 minutes).';
+  Logger.log(msg);
+  return msg;
+}
+
+function removeNotificationTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  var removed = 0;
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'checkAndSendReminders') {
+      ScriptApp.deleteTrigger(triggers[i]);
+      removed++;
+    }
+  }
+  var msg = removed + ' déclencheur(s) supprimé(s).';
+  Logger.log(msg);
+  return msg;
 }

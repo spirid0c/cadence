@@ -2,17 +2,19 @@ interface IOSSwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
   ariaLabel?: string;
+  disabled?: boolean;
 }
 
-export function IOSSwitch({ checked, onChange, ariaLabel }: IOSSwitchProps) {
+export function IOSSwitch({ checked, onChange, ariaLabel, disabled }: IOSSwitchProps) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={ariaLabel}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-200 focus:outline-none ${
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!checked)}
+      className={`relative inline-flex h-[31px] w-[51px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
         checked ? 'bg-[#30D158]' : 'bg-[#E5E5EA] dark:bg-[#39393D]'
       }`}
     >

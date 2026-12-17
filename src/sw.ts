@@ -16,7 +16,7 @@ clientsClaim();
 
 // Offline SPA fallback so the app opens immediately in airplane mode on iOS.
 const navigationHandler = createHandlerBoundToURL('/index.html');
-registerRoute(new NavigationRoute(navigationHandler));
+registerRoute(new NavigationRoute(navigationHandler, { denylist: [/^\/api\//] }));
 
 // CacheFirst for static assets (JS, CSS, workers, images, fonts).
 registerRoute(
@@ -40,9 +40,9 @@ registerRoute(
 self.addEventListener('push', (event) => {
   if (!event.data) return;
 
-  let payload: { title?: string; body?: string; url?: string } = {};
+  let payload: { title?: string; body?: string; url?: string; tag?: string } = {};
   try {
-    payload = event.data.json() as { title?: string; body?: string; url?: string };
+    payload = event.data.json() as { title?: string; body?: string; url?: string; tag?: string };
   } catch {
     payload = { body: event.data.text() };
   }
@@ -52,6 +52,7 @@ self.addEventListener('push', (event) => {
     body: payload.body || 'Nouvelle notification Cadence',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
+    tag: payload.tag,
     data: { url: payload.url || '/' },
   };
 
@@ -60,16 +61,25 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl =
+  const rawTarget =
     (event.notification.data as { url?: string } | undefined)?.url || '/';
+  const targetUrl = new URL(rawTarget, self.location.origin).href;
 
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
-      .then((clientList) => {
+      .then(async (clientList) => {
         for (const client of clientList) {
           if ('focus' in client) {
-            return client.focus();
+            const win = client as WindowClient;
+            if (win.url !== targetUrl && 'navigate' in win) {
+              try {
+                await win.navigate(targetUrl);
+              } catch {
+                // Ignore navigation restriction and just focus
+              }
+            }
+            return win.focus();
           }
         }
         return self.clients.openWindow(targetUrl);

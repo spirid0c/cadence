@@ -1,4 +1,5 @@
 import {
+  Bell,
   Check,
   CheckCircle2,
   Cloud,
@@ -9,6 +10,7 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  Send,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -23,6 +25,14 @@ import {
   type ThemeMode,
 } from '../../services/config';
 import { PALETTES, type PaletteId } from '../../services/palettes';
+import {
+  getCurrentPushSubscription,
+  getPushSupport,
+  sendTestPush,
+  subscribeToPush,
+  unsubscribeFromPush,
+  type PushSupportInfo,
+} from '../../services/pushNotifications';
 import {
   clearSyncQueue,
   exportBackupJson,
@@ -66,6 +76,13 @@ export function SettingsModal({
     null
   );
   const [testing, setTesting] = useState(false);
+  const [pushSupport, setPushSupport] = useState<PushSupportInfo>(() => getPushSupport());
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{ ok: boolean; message: string } | null>(
+    null
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -74,7 +91,42 @@ export function SettingsModal({
     setApiUrl(cfg.url);
     setApiToken(cfg.token);
     setTestResult(null);
+    setPushFeedback(null);
+    const info = getPushSupport();
+    setPushSupport(info);
+    if (info.supported) {
+      void getCurrentPushSubscription().then((sub) => setPushEnabled(Boolean(sub)));
+    } else {
+      setPushEnabled(false);
+    }
   }, [open]);
+
+  const handleTogglePush = async (next: boolean) => {
+    setPushBusy(true);
+    setPushFeedback(null);
+    try {
+      const res = next ? await subscribeToPush() : await unsubscribeFromPush();
+      setPushFeedback(res);
+      setPushSupport(getPushSupport());
+      if (res.ok) {
+        setPushEnabled(next);
+        onNotify(res.message);
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushTesting(true);
+    setPushFeedback(null);
+    try {
+      const res = await sendTestPush();
+      setPushFeedback(res);
+    } finally {
+      setPushTesting(false);
+    }
+  };
 
   const handleSaveApi = () => {
     saveApiConfig(apiUrl, apiToken);
@@ -196,6 +248,85 @@ export function SettingsModal({
               </div>
             </div>
           </div>
+        </section>
+
+        {/* Section: Notifications */}
+        <section className="space-y-1.5">
+          <h3 className="px-4 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+            Notifications
+          </h3>
+          <div className="ios-group">
+            <div className="flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex h-[29px] w-[29px] shrink-0 items-center justify-center rounded-[7px] bg-[#FF3B30] text-white">
+                  <Bell className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[15.5px] font-normal leading-tight">Rappels iPhone (Push)</p>
+                  <p className="text-[11.5px] text-[#8E8E93] truncate">
+                    {pushSupport.iosNeedsInstall
+                      ? 'Ajoute Cadence à l’écran d’accueil'
+                      : !pushSupport.supported
+                        ? 'Non supporté sur ce navigateur'
+                        : !pushSupport.vapidConfigured
+                          ? 'Clé VAPID manquante sur Vercel'
+                          : pushSupport.permission === 'denied'
+                            ? 'Bloqué dans Réglages iOS → Cadence'
+                            : pushEnabled
+                              ? 'Actif sur cet appareil'
+                              : 'Désactivé'}
+                  </p>
+                </div>
+              </div>
+              <IOSSwitch
+                checked={pushEnabled}
+                disabled={
+                  pushBusy ||
+                  !pushSupport.supported ||
+                  !pushSupport.vapidConfigured ||
+                  (!pushEnabled && pushSupport.permission === 'denied')
+                }
+                onChange={(next) => void handleTogglePush(next)}
+                ariaLabel="Activer les notifications push"
+              />
+            </div>
+
+            {pushEnabled && (
+              <>
+                <div className="ios-hairline ml-[56px]" />
+                <div className="px-4 py-2.5">
+                  <button
+                    type="button"
+                    disabled={pushTesting}
+                    onClick={() => void handleTestPush()}
+                    className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl bg-accent/15 px-3 text-[13px] font-semibold text-accent active:opacity-70 disabled:opacity-40"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>{pushTesting ? 'Envoi…' : 'Envoyer une notification test'}</span>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {pushFeedback && (
+              <div className="px-4 pb-3">
+                <p
+                  className={`rounded-xl px-3 py-2 text-[12px] font-medium ${
+                    pushFeedback.ok
+                      ? 'bg-success/15 text-success'
+                      : 'bg-[#FF453A]/15 text-[#FF453A]'
+                  }`}
+                >
+                  {pushFeedback.message}
+                </p>
+              </div>
+            )}
+          </div>
+          <p className="px-4 text-[11.5px] leading-snug text-[#8E8E93]">
+            {pushSupport.iosNeedsInstall
+              ? 'Sur iPhone, ouvre Cadence depuis Safari → Partager → Sur l’écran d’accueil pour recevoir les notifications.'
+              : 'Rappel 15 min avant chaque RDV, alertes mails / actions IA, brief à 8h30 et bilan à 19h00.'}
+          </p>
         </section>
 
         {/* Section: Synchronisation */}
@@ -411,7 +542,7 @@ export function SettingsModal({
         <div className="flex items-center gap-2.5 px-2 text-[12px] text-[#8E8E93]">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
           <span>
-            Prêt pour V2 (Web Push, Apple Santé) & V3 (Inbox Agent).
+            Web Push & Assistant Gemini actifs · prêt pour Apple Santé.
           </span>
         </div>
       </div>
