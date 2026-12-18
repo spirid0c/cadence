@@ -563,21 +563,59 @@ export function TodayTab({
               <button
                 type="button"
                 onClick={() => setSelectedDate(todayKey)}
-                className="min-h-[32px] rounded-full bg-accent/15 px-3 text-[12px] font-semibold text-accent active:opacity-60"
+                className="min-h-[32px] rounded-full bg-accent/15 px-2.5 text-[11.5px] font-semibold text-accent active:opacity-60"
               >
-                Aujourd’hui
+                Auj.
               </button>
             )}
-            <div className="flex items-center gap-2">
+
+            {!weekView && (
+              <div
+                role="group"
+                aria-label="Mode d'affichage"
+                className="inline-flex rounded-[10px] bg-[#E5E5EA]/75 p-0.5 dark:bg-card-dark"
+              >
+                <button
+                  type="button"
+                  onClick={() => setAndPersistDayViewMode('list')}
+                  aria-pressed={dayViewMode === 'list'}
+                  aria-label="Vue Liste"
+                  title="Vue Liste"
+                  className={`flex h-[30px] w-[32px] items-center justify-center rounded-[8px] transition ${
+                    dayViewMode === 'list'
+                      ? 'bg-white text-accent shadow-sm dark:bg-fill-dark'
+                      : 'text-[#8E8E93] active:opacity-70'
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAndPersistDayViewMode('schedule')}
+                  aria-pressed={dayViewMode === 'schedule'}
+                  aria-label="Vue Planning"
+                  title="Vue Planning"
+                  className={`flex h-[30px] w-[32px] items-center justify-center rounded-[8px] transition ${
+                    dayViewMode === 'schedule'
+                      ? 'bg-white text-accent shadow-sm dark:bg-fill-dark'
+                      : 'text-[#8E8E93] active:opacity-70'
+                  }`}
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5">
               <div className="text-right tabular-nums">
-                <p className="font-rounded text-[15px] font-bold leading-none">
+                <p className="font-rounded text-[14px] font-bold leading-none">
                   {doneCount}/{totalCount}
                 </p>
-                <p className="mt-0.5 text-[11px] font-medium text-[#8E8E93]">{pct}%</p>
+                <p className="mt-0.5 text-[10.5px] font-medium text-[#8E8E93]">{pct}%</p>
               </div>
               <svg
-                width="34"
-                height="34"
+                width="32"
+                height="32"
                 viewBox="0 0 34 34"
                 className="-rotate-90 shrink-0"
                 aria-hidden="true"
@@ -640,43 +678,49 @@ export function TodayTab({
             onToggleWeekView={setWeekView}
           />
 
-          <div className="flex items-center gap-1.5">
-            <form
-              onSubmit={handleQuickAdd}
-              className="flex min-h-[42px] min-w-0 flex-1 items-center gap-1.5 rounded-[12px] bg-[#E5E5EA]/75 pl-3.5 pr-1.5 dark:bg-card-dark"
-            >
-              <input
-                type="text"
-                value={quickTitle}
-                onChange={(e) => setQuickTitle(e.target.value)}
-                placeholder="Nouveau rappel pour ce jour…"
-                aria-label="Ajout rapide d’une tâche"
-                className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[#8E8E93]"
-              />
-              {quickTitle.trim() && (
+          {/* Compact control strip: Cours (N) + Filters */}
+          <div className="flex min-h-[32px] items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              {!weekView && dayClasses.length > 0 ? (
                 <button
-                  type="submit"
-                  aria-label="Valider l’ajout rapide"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg transition active:scale-90"
+                  type="button"
+                  onClick={() => setShowClasses((v) => !v)}
+                  className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold transition active:opacity-70 ${
+                    showClasses
+                      ? 'bg-[#5E81F4]/18 text-[#5E81F4]'
+                      : 'bg-fill-light text-[#8E8E93] dark:bg-card-dark'
+                  }`}
                 >
-                  <ArrowUp className="h-4 w-4" />
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  <span>
+                    {showClasses ? `Cours (${dayClasses.length})` : `Afficher cours (${dayClasses.length})`}
+                  </span>
                 </button>
+              ) : (
+                <span className="px-1 text-[11.5px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                  {weekView
+                    ? 'Programme semaine'
+                    : dayViewMode === 'schedule'
+                      ? 'Emploi du temps'
+                      : 'Programme'}
+                </span>
               )}
-            </form>
+            </div>
 
             <button
               type="button"
               onClick={() => setFiltersOpen((v) => !v)}
               aria-label="Afficher les filtres"
               aria-expanded={filtersOpen}
-              className={`relative flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-[12px] bg-[#E5E5EA]/75 transition active:opacity-60 dark:bg-card-dark ${
-                filtersOpen || hasActiveFilter ? 'text-accent' : 'text-[#8E8E93]'
+              className={`relative inline-flex min-h-[30px] items-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold transition active:opacity-60 ${
+                filtersOpen || hasActiveFilter
+                  ? 'bg-accent/15 text-accent'
+                  : 'bg-[#E5E5EA]/70 text-[#8E8E93] dark:bg-card-dark'
               }`}
             >
-              <SlidersHorizontal className="h-[18px] w-[18px]" />
-              {hasActiveFilter && (
-                <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-accent" />
-              )}
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Filtres</span>
+              {hasActiveFilter && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
             </button>
           </div>
 
@@ -708,56 +752,6 @@ export function TodayTab({
                   </button>
                 ))}
               </div>
-            </div>
-          )}
-
-          {!weekView && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex rounded-[10px] bg-[#E5E5EA]/75 p-0.5 dark:bg-card-dark">
-                <button
-                  type="button"
-                  onClick={() => setAndPersistDayViewMode('list')}
-                  aria-pressed={dayViewMode === 'list'}
-                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-semibold transition ${
-                    dayViewMode === 'list'
-                      ? 'bg-white text-slate-900 shadow-sm dark:bg-fill-dark dark:text-white'
-                      : 'text-[#8E8E93] active:opacity-70'
-                  }`}
-                >
-                  <List className="h-3.5 w-3.5" />
-                  <span>Liste</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAndPersistDayViewMode('schedule')}
-                  aria-pressed={dayViewMode === 'schedule'}
-                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-semibold transition ${
-                    dayViewMode === 'schedule'
-                      ? 'bg-white text-slate-900 shadow-sm dark:bg-fill-dark dark:text-white'
-                      : 'text-[#8E8E93] active:opacity-70'
-                  }`}
-                >
-                  <CalendarClock className="h-3.5 w-3.5" />
-                  <span>Planning</span>
-                </button>
-              </div>
-
-              {dayClasses.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowClasses((v) => !v)}
-                  className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-3 text-[11.5px] font-semibold transition active:opacity-70 ${
-                    showClasses
-                      ? 'bg-[#5E81F4]/18 text-[#5E81F4]'
-                      : 'bg-fill-light text-[#8E8E93] dark:bg-fill-dark'
-                  }`}
-                >
-                  <GraduationCap className="h-3.5 w-3.5" />
-                  <span>
-                    {showClasses ? `Cours (${dayClasses.length})` : `Afficher cours (${dayClasses.length})`}
-                  </span>
-                </button>
-              )}
             </div>
           )}
 

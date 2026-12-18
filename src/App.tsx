@@ -2,6 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState } from 'react';
 import { AssistantModal } from './components/ai/AssistantModal';
 import { EvolutionTab } from './components/evolution/EvolutionTab';
+import { HealthTab } from './components/health/HealthTab';
 import { AgentInboxDrawer } from './components/inbox/AgentInboxDrawer';
 import { BottomNav } from './components/layout/BottomNav';
 import { Header } from './components/layout/Header';
@@ -21,6 +22,7 @@ import type { TabId } from './types';
 const TAB_TITLES: Record<TabId, string> = {
   today: "Aujourd'hui",
   sport: 'Sport',
+  health: 'Santé',
   evolution: 'Résumé',
 };
 
@@ -42,6 +44,7 @@ export function App() {
   const tasks = useLiveQuery(() => db.tasks.toArray(), [], []);
   const workouts = useLiveQuery(() => db.workouts.toArray(), [], []);
   const goals = useLiveQuery(() => db.goals.toArray(), [], []);
+  const healthCheckins = useLiveQuery(() => db.healthCheckins.toArray(), [], []);
   const agentActions = useLiveQuery(() => db.agentActions.toArray(), [], []);
   const scheduleEvents = useLiveQuery(() => db.scheduleEvents.toArray(), [], []);
 
@@ -123,10 +126,8 @@ export function App() {
         isScrolled={isScrolled}
         syncStatus={syncStatus}
         pendingAgentCount={pendingAgentCount}
-        palette={palette}
         showAddButton={activeTab === 'today'}
         onAddClick={() => setCreateTaskSignal((s) => s + 1)}
-        onSelectPalette={setPalette}
         onSyncNow={() => void handleSyncClick()}
         onOpenAssistant={() => setAssistantOpen(true)}
         onOpenInbox={() => setInboxOpen(true)}
@@ -161,6 +162,16 @@ export function App() {
             workouts={workouts}
             restTimer={restTimer}
             externalStartSignal={startWorkoutSignal}
+            onNotify={setToast}
+          />
+        )}
+        {activeTab === 'health' && (
+          <HealthTab
+            checkins={healthCheckins}
+            tasks={tasks}
+            workouts={workouts}
+            theme={theme}
+            paletteDef={paletteDef}
             onNotify={setToast}
           />
         )}

@@ -1,5 +1,5 @@
-import { Check, GraduationCap, MapPin, Plus } from 'lucide-react';
-import { useMemo } from 'react';
+import { Check, ChevronDown, Eye, EyeOff, GraduationCap, MapPin, Plus } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import type { Goal, ScheduleEvent, Task, TaskCategory } from '../../types';
 import {
   computeFreeSlots,
@@ -148,16 +148,27 @@ export function DayScheduleView({
   onEditTask,
   onCreateInSlot,
 }: DayScheduleViewProps) {
-  // Include completed timed tasks in the grid so completed blocks stay visible in context
+  const [untimedOpen, setUntimedOpen] = useState(false);
+  const [hideCompleted, setHideCompleted] = useState(false);
+
+  const completedTimedCount = useMemo(
+    () => completedTasks.filter((t) => parseTimeBlockInterval(t.time_block) !== null).length,
+    [completedTasks]
+  );
+
+  // Include completed timed tasks in the grid unless user chose to hide completed blocks
   const allTimedTasks = useMemo(() => {
-    const completedTimed = completedTasks.filter(
-      (t) => parseTimeBlockInterval(t.time_block) !== null
-    );
     const map = new Map<string, Task>();
     for (const t of timedTasks) map.set(t.id, t);
-    for (const t of completedTimed) map.set(t.id, t);
+    if (!hideCompleted) {
+      for (const t of completedTasks) {
+        if (parseTimeBlockInterval(t.time_block) !== null) {
+          map.set(t.id, t);
+        }
+      }
+    }
     return Array.from(map.values());
-  }, [timedTasks, completedTasks]);
+  }, [timedTasks, completedTasks, hideCompleted]);
 
   const rawBlocks = useMemo<BlockItem[]>(() => {
     const list: BlockItem[] = [];
@@ -231,27 +242,59 @@ export function DayScheduleView({
 
   return (
     <div className="space-y-3">
-      {/* All-day / untimed tasks tray */}
+      {/* Collapsed-by-default all-day / untimed tasks accordion */}
       {untimedTasks.length > 0 && (
-        <div className="space-y-1.5">
-          <p className="px-4 text-[11.5px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            Sans horaire ({untimedTasks.length})
-          </p>
-          <div className="ios-group">
-            {untimedTasks.map((task, idx) => (
-              <div key={task.id}>
-                {idx > 0 && <div className="ios-hairline ml-[52px]" />}
-                <TaskItem
-                  task={task}
-                  compact
-                  goal={task.goal_id ? goalsById.get(task.goal_id) : undefined}
-                  onToggle={onToggleTask}
-                  onDelete={onDeleteTask}
-                  onEdit={onEditTask}
-                />
-              </div>
-            ))}
-          </div>
+        <div className="ios-group overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setUntimedOpen((v) => !v)}
+            aria-expanded={untimedOpen}
+            className="flex min-h-[42px] w-full items-center justify-between gap-2 px-4 py-2 text-left transition active:bg-black/5 dark:active:bg-white/5"
+          >
+            <span className="text-[12.5px] font-semibold text-[#8E8E93] tabular-nums">
+              Sans horaire ({untimedTasks.length})
+            </span>
+            <ChevronDown
+              className={`h-4 w-4 text-[#8E8E93] transition-transform duration-200 ${
+                untimedOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {untimedOpen && (
+            <div>
+              <div className="ios-hairline" />
+              {untimedTasks.map((task, idx) => (
+                <div key={task.id}>
+                  {idx > 0 && <div className="ios-hairline ml-[52px]" />}
+                  <TaskItem
+                    task={task}
+                    compact
+                    goal={task.goal_id ? goalsById.get(task.goal_id) : undefined}
+                    onToggle={onToggleTask}
+                    onDelete={onDeleteTask}
+                    onEdit={onEditTask}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {completedTimedCount > 0 && (
+        <div className="flex justify-end px-1">
+          <button
+            type="button"
+            onClick={() => setHideCompleted((v) => !v)}
+            className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full bg-fill-light/80 px-2.5 text-[11px] font-medium text-[#8E8E93] transition active:opacity-65 dark:bg-card-dark"
+          >
+            {hideCompleted ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            <span>
+              {hideCompleted
+                ? `Afficher faites (${completedTimedCount})`
+                : `Masquer faites (${completedTimedCount})`}
+            </span>
+          </button>
         </div>
       )}
 

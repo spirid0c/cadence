@@ -146,4 +146,4 @@ export interface ScheduleEvent {
   cancelled?: boolean;
 }
 
-export type TabId = 'today' | 'sport' | 'evolution';
+export type TabId = 'today' | 'sport' | 'health' | 'evolution';

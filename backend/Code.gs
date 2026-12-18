@@ -923,6 +923,10 @@ function handleHighLevelAction_(payload) {
     return { ok: true, action: action, id: act.id };
   }
 
+  if (action === 'log_health') {
+    return handleLogHealth_(payload);
+  }
+
   if (action === 'push_subscribe') {
     return handlePushSubscribe_(payload);
   }
@@ -1000,6 +1004,22 @@ function buildAiContext_() {
     }
   }
 
+  var minHealthDate = addDaysToDateKey_(today, -7);
+  var healthRows = readSheetRows_('HealthCheckins');
+  var healthLast7Days = [];
+  for (var hi = 0; hi < healthRows.length; hi++) {
+    var hr = healthRows[hi];
+    if (hr.date && hr.date >= minHealthDate && hr.date <= today) {
+      healthLast7Days.push({
+        date: hr.date,
+        sleep_hours: hr.sleep_hours !== '' ? hr.sleep_hours : null,
+        steps: hr.steps !== '' ? hr.steps : null,
+        energy_score: hr.energy_score !== '' ? hr.energy_score : null,
+        status_tag: hr.status_tag || '',
+      });
+    }
+  }
+
   return {
     now: dayName + ' ' + today + ' ' + timeNow + ' (Europe/Paris)',
     today: today,
@@ -1007,6 +1027,7 @@ function buildAiContext_() {
     scheduleNext7Days: scheduleNext7Days,
     inboxTasks: inboxTasks,
     activeDebts: debts,
+    healthLast7Days: healthLast7Days,
     referenceExercises: [
       'Barre au front derrière la tête (barre EZ/droite)',
       'Curl en supination (barre EZ ou haltères incliné)',
@@ -1818,6 +1839,12 @@ function checkAndSendReminders() {
         ? '☀️ Bonjour · ' + todayPending.length + ' tâche' + (todayPending.length > 1 ? 's' : '') + " aujourd'hui"
         : '☀️ Bonjour · ' + inboxCount + ' à planifier';
     var mParts = [];
+
+    var todaySleepStr = formatTodaySleepForBrief_(today);
+    if (todaySleepStr) {
+      mParts.push(todaySleepStr + ' de sommeil');
+    }
+
     if (todayPending.length > 0) {
       var preview = todayPending.slice(0, 2).map(function (item) {
         var st = parseTimeBlockStart_(item.time_block);
@@ -2487,7 +2514,7 @@ function syncDsRevisions_() {
 
   if (toCreate.length === 0) return 0;
 
-  var lock = LockService.getScriptLock();
+    var lock = LockService.getScriptLock();
   try {
     lock.waitLock(10000);
     var sheet = ensureSheet_('Tasks');
@@ -2502,4 +2529,89 @@ function syncDsRevisions_() {
       lock.releaseLock();
     } catch (e) {}
   }
+}
+
+// ============================================================================
+// Apple Santé (Raccourcis iOS -> HealthCheckins)
+// ============================================================================
+
+function parseLocaleFloat_(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return isFinite(val) ? val : null;
+  var cleaned = String(val).trim().replace(/\s+/g, '').replace(',', '.');
+  if (!cleaned) return null;
+  var num = Number(cleaned);
+  return isFinite(num) ? num : null;
+}
+
+function handleLogHealth_(payload) {
+  var dateStr = payload.date ? toDateStr_(payload.date) : '';
+  if (!dateStr) dateStr = formatDateToday_();
+
+  var existingRows = readSheetRows_('HealthCheckins');
+  var existing = null;
+  for (var i = 0; i < existingRows.length; i++) {
+    if (existingRows[i].date === dateStr) {
+      existing = existingRows[i];
+      break;
+    }
+  }
+
+  var nowIso = new Date().toISOString();
+  var parsedSleep =
+    payload.sleep_hours !== undefined ? parseLocaleFloat_(payload.sleep_hours) : null;
+  var parsedSteps = payload.steps !== undefined ? parseLocaleFloat_(payload.steps) : null;
+  var parsedEnergy =
+    payload.energy_score !== undefined ? parseLocaleFloat_(payload.energy_score) : null;
+
+  var record = {
+    id: (existing && existing.id) || 'health-' + dateStr,
+    date: dateStr,
+    sleep_hours:
+      parsedSleep !== null
+        ? Math.round(Math.max(0, parsedSleep) * 100) / 100
+        : existing && existing.sleep_hours !== ''
+          ? existing.sleep_hours
+          : '',
+    steps:
+      parsedSteps !== null
+        ? Math.round(Math.max(0, parsedSteps))
+        : existing && existing.steps !== ''
+          ? existing.steps
+          : '',
+    status_tag:
+      payload.status_tag !== undefined
+        ? String(payload.status_tag || '').trim()
+        : (existing && existing.status_tag) || '',
+    energy_score:
+      parsedEnergy !== null
+        ? Math.max(1, Math.min(5, Math.round(parsedEnergy)))
+        : existing && existing.energy_score !== ''
+          ? existing.energy_score
+          : '',
+    notes:
+      payload.notes !== undefined
+        ? String(payload.notes || '').trim()
+        : (existing && existing.notes) || '',
+    updated_at: nowIso,
+  };
+
+  upsertRecordById_(ensureSheet_('HealthCheckins'), 'HealthCheckins', record);
+  return { ok: true, action: 'log_health', record: record };
+}
+
+function formatTodaySleepForBrief_(todayKey) {
+  var rows = readSheetRows_('HealthCheckins');
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].date === todayKey) {
+      var h = Number(rows[i].sleep_hours);
+      if (isFinite(h) && h > 0) {
+        var mins = Math.round(h * 60);
+        var hh = Math.floor(mins / 60);
+        var mm = mins % 60;
+        return mm === 0 ? hh + 'h' : hh + 'h' + (mm < 10 ? '0' : '') + mm;
+      }
+    }
+  }
+  return '';
 }

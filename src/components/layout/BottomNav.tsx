@@ -1,4 +1,4 @@
-import { Activity, CheckCircle2, Dumbbell } from 'lucide-react';
+import { Activity, CheckCircle2, Dumbbell, Heart } from 'lucide-react';
 import type { TabId } from '../../types';
 
 interface BottomNavProps {
@@ -9,6 +9,7 @@ interface BottomNavProps {
 const ITEMS: Array<{ id: TabId; label: string; Icon: typeof CheckCircle2 }> = [
   { id: 'today', label: "Aujourd'hui", Icon: CheckCircle2 },
   { id: 'sport', label: 'Sport', Icon: Dumbbell },
+  { id: 'health', label: 'Santé', Icon: Heart },
   { id: 'evolution', label: 'Résumé', Icon: Activity },
 ];
 
@@ -18,7 +19,7 @@ export function BottomNav({ activeTab, onChangeTab }: BottomNavProps) {
       aria-label="Navigation principale"
       className="fixed inset-x-0 bottom-0 z-30 border-t border-[0.5px] border-line-light/70 bg-bg-light/80 backdrop-blur-2xl backdrop-saturate-150 dark:border-[#545458]/50 dark:bg-bg-dark/75 pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="mx-auto grid max-w-md grid-cols-3 px-2 pt-1 pb-0.5">
+      <div className="mx-auto grid max-w-md grid-cols-4 px-2 pt-1 pb-0.5">
         {ITEMS.map(({ id, label, Icon }) => {
           const active = activeTab === id;
           return (
