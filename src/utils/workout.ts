@@ -1,5 +1,6 @@
-import type { Workout, WorkoutSet } from '../types';
+import type { Workout, WorkoutExercise, WorkoutSet } from '../types';
 import { addDays, formatShortDate, getWeekStartMonday, toDateKey } from './date';
+import { generateId } from './id';
 
 export const KNOWN_EXERCISES_DEFAULT = [
   'Dips lestés (buste penché)',
@@ -36,6 +37,10 @@ function getCompletedSets(sets: WorkoutSet[]): WorkoutSet[] {
   return sets.filter((s) => s.completed && (s.reps !== null || s.weight_kg !== null));
 }
 
+function getCompletedSetsWithReps(sets: WorkoutSet[]): WorkoutSet[] {
+  return sets.filter((s) => s.completed && s.reps !== null && s.reps > 0);
+}
+
 function getSortedFinished(workouts: Workout[], excludeWorkoutId?: string): Workout[] {
   return [...workouts]
     .filter((w) => w.id !== excludeWorkoutId && Boolean(w.finished_at))
@@ -45,58 +50,74 @@ function getSortedFinished(workouts: Workout[], excludeWorkoutId?: string): Work
     });
 }
 
+function findLatestMatchingSets(
+  exerciseName: string,
+  workouts: Workout[],
+  excludeWorkoutId?: string
+): WorkoutSet[] {
+  const target = exerciseName.trim().toLowerCase();
+  if (!target) return [];
+
+  const sorted = getSortedFinished(workouts, excludeWorkoutId);
+  let fallback: WorkoutSet[] = [];
+
+  for (const wk of sorted) {
+    const match = wk.exercises.find((ex) => ex.name.trim().toLowerCase() === target);
+    if (!match) continue;
+    const withReps = getCompletedSetsWithReps(match.sets);
+    if (withReps.length > 0) {
+      return withReps;
+    }
+    if (fallback.length === 0) {
+      const anyValid = getCompletedSets(match.sets);
+      if (anyValid.length > 0) fallback = anyValid;
+    }
+  }
+
+  return fallback;
+}
+
 export function getLastPerformance(
   exerciseName: string,
   workouts: Workout[],
   excludeWorkoutId?: string
 ): LastPerformanceResult | null {
-  const target = exerciseName.trim().toLowerCase();
-  if (!target) return null;
+  const validSets = findLatestMatchingSets(exerciseName, workouts, excludeWorkoutId);
+  if (validSets.length === 0) return null;
 
-  const sorted = getSortedFinished(workouts, excludeWorkoutId);
+  const weights = validSets.map((s) => s.weight_kg);
+  const hasWeights = weights.some((w) => w !== null && w > 0);
+  const nonNullWeights = weights.filter((w): w is number => w !== null && w > 0);
+  const allSameWeight =
+    hasWeights &&
+    nonNullWeights.length === validSets.length &&
+    nonNullWeights.every((w) => w === nonNullWeights[0]);
 
-  for (const wk of sorted) {
-    const match = wk.exercises.find((ex) => ex.name.trim().toLowerCase() === target);
-    if (!match) continue;
-    const validSets = getCompletedSets(match.sets);
-    if (validSets.length === 0) continue;
-
-    const weights = validSets.map((s) => s.weight_kg);
-    const hasWeights = weights.some((w) => w !== null && w > 0);
-    const nonNullWeights = weights.filter((w): w is number => w !== null && w > 0);
-    const allSameWeight =
-      hasWeights &&
-      nonNullWeights.length === validSets.length &&
-      nonNullWeights.every((w) => w === nonNullWeights[0]);
-
-    if (!hasWeights) {
-      const repsList = validSets.map((s) => s.reps ?? 0).join(', ');
-      return {
-        summary: `Dernière fois : Poids du corps × ${repsList}`,
-        suggestedWeight: null,
-      };
-    }
-
-    if (allSameWeight) {
-      const w = nonNullWeights[0];
-      const repsList = validSets.map((s) => s.reps ?? 0).join(', ');
-      return {
-        summary: `Dernière fois : ${w} kg × ${repsList}`,
-        suggestedWeight: w,
-      };
-    }
-
-    const pairs = validSets
-      .map((s) => `${s.weight_kg ?? 0}×${s.reps ?? 0}`)
-      .join(', ');
-    const maxWeight = Math.max(...nonNullWeights);
+  if (!hasWeights) {
+    const repsList = validSets.map((s) => s.reps ?? 0).join(', ');
     return {
-      summary: `Dernière fois : ${pairs}`,
-      suggestedWeight: Number.isFinite(maxWeight) ? maxWeight : null,
+      summary: `Dernière fois : Poids du corps × ${repsList}`,
+      suggestedWeight: 0,
     };
   }
 
-  return null;
+  if (allSameWeight) {
+    const w = nonNullWeights[0];
+    const repsList = validSets.map((s) => s.reps ?? 0).join(', ');
+    return {
+      summary: `Dernière fois : ${w} kg × ${repsList}`,
+      suggestedWeight: w,
+    };
+  }
+
+  const pairs = validSets
+    .map((s) => `${s.weight_kg ?? 0}×${s.reps ?? 0}`)
+    .join(', ');
+  const maxWeight = Math.max(...nonNullWeights);
+  return {
+    summary: `Dernière fois : ${pairs}`,
+    suggestedWeight: Number.isFinite(maxWeight) ? maxWeight : null,
+  };
 }
 
 export function getLastExerciseSets(
@@ -104,22 +125,79 @@ export function getLastExerciseSets(
   workouts: Workout[],
   excludeWorkoutId?: string
 ): Array<{ weight_kg: number | null; reps: number | null }> {
-  const target = exerciseName.trim().toLowerCase();
-  if (!target) return [];
+  const validSets = findLatestMatchingSets(exerciseName, workouts, excludeWorkoutId);
+  return validSets.map((s) => ({
+    weight_kg: s.weight_kg,
+    reps: s.reps,
+  }));
+}
 
-  const sorted = getSortedFinished(workouts, excludeWorkoutId);
-  for (const wk of sorted) {
-    const match = wk.exercises.find((ex) => ex.name.trim().toLowerCase() === target);
-    if (!match) continue;
-    const validSets = getCompletedSets(match.sets);
-    if (validSets.length > 0) {
-      return validSets.map((s) => ({
-        weight_kg: s.weight_kg,
-        reps: s.reps,
-      }));
-    }
-  }
-  return [];
+export function buildPreFilledSets(
+  exerciseName: string,
+  defaultCount: number,
+  workouts: Workout[],
+  excludeWorkoutId?: string
+): WorkoutSet[] {
+  const lastSets = getLastExerciseSets(exerciseName, workouts, excludeWorkoutId);
+  const lastPerf = getLastPerformance(exerciseName, workouts, excludeWorkoutId);
+  const count = Math.max(1, defaultCount);
+
+  return Array.from({ length: count }, (_, idx) => {
+    const ref = lastSets[idx] ?? lastSets[lastSets.length - 1];
+    return {
+      id: generateId(),
+      weight_kg: ref?.weight_kg ?? lastPerf?.suggestedWeight ?? null,
+      reps: ref?.reps ?? null,
+      completed: false,
+    };
+  });
+}
+
+export function resolveSetValues(
+  set: WorkoutSet,
+  setIndex: number,
+  currentExerciseSets: WorkoutSet[],
+  lastSets: Array<{ weight_kg: number | null; reps: number | null }>
+): WorkoutSet {
+  const ref = lastSets[setIndex] ?? lastSets[lastSets.length - 1];
+  const prevSet =
+    setIndex > 0
+      ? [...currentExerciseSets.slice(0, setIndex)]
+          .reverse()
+          .find((s) => s.weight_kg !== null || s.reps !== null)
+      : undefined;
+
+  const resolvedWeight =
+    set.weight_kg !== null && set.weight_kg !== undefined
+      ? set.weight_kg
+      : (ref?.weight_kg ?? prevSet?.weight_kg ?? null);
+
+  const resolvedReps =
+    set.reps !== null && set.reps !== undefined
+      ? set.reps
+      : (ref?.reps ?? prevSet?.reps ?? null);
+
+  return {
+    ...set,
+    weight_kg: resolvedWeight,
+    reps: resolvedReps,
+  };
+}
+
+export function finalizeWorkoutExercises(
+  exercises: WorkoutExercise[],
+  allWorkouts: Workout[],
+  excludeWorkoutId?: string
+): WorkoutExercise[] {
+  return exercises.map((ex) => {
+    const lastSets = getLastExerciseSets(ex.name, allWorkouts, excludeWorkoutId);
+    return {
+      ...ex,
+      sets: ex.sets.map((s, idx) =>
+        s.completed ? resolveSetValues(s, idx, ex.sets, lastSets) : s
+      ),
+    };
+  });
 }
 
 export interface ExerciseBestRecord {

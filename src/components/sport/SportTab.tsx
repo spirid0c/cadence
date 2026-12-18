@@ -1,4 +1,14 @@
-import { ChevronRight, Dumbbell, Pencil, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Dumbbell,
+  History,
+  Pencil,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { RestTimerControls } from '../../hooks/useRestTimer';
 import {
@@ -18,12 +28,15 @@ import type { Workout, WorkoutExercise, WorkoutTemplate } from '../../types';
 import { formatDuration, formatShortDate, toDateKey } from '../../utils/date';
 import { generateId } from '../../utils/id';
 import {
+  buildPreFilledSets,
   computeWorkoutPRs,
   computeWorkoutTotalVolume,
-  getLastPerformance,
+  finalizeWorkoutExercises,
 } from '../../utils/workout';
+import { ModalSheet } from '../layout/ModalSheet';
 import { ActiveWorkoutView } from './ActiveWorkoutView';
 import { TemplateFormModal } from './TemplateFormModal';
+import { WorkoutDetailView } from './WorkoutDetailView';
 import {
   WorkoutSummaryModal,
   type WorkoutSummaryData,
@@ -36,6 +49,13 @@ interface SportTabProps {
   onNotify?: (msg: string) => void;
 }
 
+const PREFERRED_TEMPLATE_ORDER = ['tpl-pecs-dos', 'tpl-bras-epaules', 'tpl-jambes'];
+
+function getLauncherLabel(tpl: WorkoutTemplate): string {
+  if (tpl.id === 'tpl-jambes') return 'Jambes';
+  return tpl.name;
+}
+
 export function SportTab({
   workouts,
   restTimer,
@@ -45,6 +65,9 @@ export function SportTab({
   const [activeWorkoutId, setActiveIdState] = useState<string | null>(() =>
     getActiveWorkoutId()
   );
+  const [viewingWorkoutId, setViewingWorkoutId] = useState<string | null>(null);
+  const [launcherOpen, setLauncherOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>(() => loadTemplates());
   const [restPrefs, setRestPrefs] = useState<RestPrefs>(() => getRestPrefs());
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
@@ -52,16 +75,40 @@ export function SportTab({
   const [summaryData, setSummaryData] = useState<WorkoutSummaryData | null>(null);
 
   const activeWorkout = useMemo(
-    () => workouts.find((w) => w.id === activeWorkoutId) ?? null,
+    () => workouts.find((w) => w.id === activeWorkoutId && !w.finished_at) ?? null,
     [workouts, activeWorkoutId]
   );
+
+  // If activeWorkoutId pointed to an already-finished or deleted workout, clear it cleanly
+  useEffect(() => {
+    if (!activeWorkoutId) return;
+    const found = workouts.find((w) => w.id === activeWorkoutId);
+    if (found && found.finished_at) {
+      setActiveWorkoutId(null);
+      setActiveIdState(null);
+    }
+  }, [workouts, activeWorkoutId]);
+
+  const viewingWorkout = useMemo(
+    () => workouts.find((w) => w.id === viewingWorkoutId) ?? null,
+    [workouts, viewingWorkoutId]
+  );
+
+  const orderedTemplates = useMemo(() => {
+    return [...templates].sort((a, b) => {
+      const ia = PREFERRED_TEMPLATE_ORDER.indexOf(a.id);
+      const ib = PREFERRED_TEMPLATE_ORDER.indexOf(b.id);
+      const ra = ia === -1 ? 99 : ia;
+      const rb = ib === -1 ? 99 : ib;
+      return ra - rb;
+    });
+  }, [templates]);
 
   const recentWorkouts = useMemo(
     () =>
       [...workouts]
         .filter((w) => w.id !== activeWorkoutId && Boolean(w.finished_at))
-        .sort((a, b) => b.date.localeCompare(a.date) || b.started_at.localeCompare(a.started_at))
-        .slice(0, 12),
+        .sort((a, b) => b.date.localeCompare(a.date) || b.started_at.localeCompare(a.started_at)),
     [workouts, activeWorkoutId]
   );
 
@@ -71,43 +118,21 @@ export function SportTab({
   };
 
   const startFromTemplate = async (tpl?: WorkoutTemplate) => {
+    setLauncherOpen(false);
+    setViewingWorkoutId(null);
+
     const nowIso = new Date().toISOString();
     const exercises: WorkoutExercise[] = tpl
-      ? tpl.exercises.map((ex) => {
-          const lastPerf = getLastPerformance(ex.name, workouts);
-          return {
-            id: generateId(),
-            name: ex.name,
-            repRange: ex.repRange,
-            restSeconds: ex.restSeconds,
-            instructions: ex.instructions,
-            progressionGoal: ex.progressionGoal,
-            sets: Array.from({ length: ex.defaultSets }, () => ({
-              id: generateId(),
-              weight_kg: lastPerf?.suggestedWeight ?? null,
-              reps: null,
-              completed: false,
-            })),
-          };
-        })
-      : [
-          {
-            id: generateId(),
-            name: 'Dips lestés (buste penché)',
-            repRange: '4x5-8 (RIR 1-2)',
-            restSeconds: 180,
-            sets: [
-              {
-                id: generateId(),
-                weight_kg:
-                  getLastPerformance('Dips lestés (buste penché)', workouts)
-                    ?.suggestedWeight ?? null,
-                reps: null,
-                completed: false,
-              },
-            ],
-          },
-        ];
+      ? tpl.exercises.map((ex) => ({
+          id: generateId(),
+          name: ex.name,
+          repRange: ex.repRange,
+          restSeconds: ex.restSeconds,
+          instructions: ex.instructions,
+          progressionGoal: ex.progressionGoal,
+          sets: buildPreFilledSets(ex.name, ex.defaultSets, workouts),
+        }))
+      : [];
 
     const newWorkout: Workout = {
       id: generateId(),
@@ -127,10 +152,9 @@ export function SportTab({
 
   useEffect(() => {
     if (externalStartSignal > 0 && !activeWorkoutId) {
-      void startFromTemplate(undefined);
+      setLauncherOpen(true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalStartSignal]);
+  }, [externalStartSignal, activeWorkoutId]);
 
   const handleFinishWorkout = async (workout: Workout) => {
     const now = new Date();
@@ -140,8 +164,14 @@ export function SportTab({
         60,
         Math.floor((now.getTime() - new Date(workout.started_at).getTime()) / 1000)
       );
+    const finalizedExercises = finalizeWorkoutExercises(
+      workout.exercises,
+      workouts,
+      workout.id
+    );
     const finished: Workout = {
       ...workout,
+      exercises: finalizedExercises,
       finished_at: workout.finished_at ?? now.toISOString(),
       duration_sec: duration,
     };
@@ -191,6 +221,24 @@ export function SportTab({
     );
   }
 
+  if (viewingWorkout) {
+    return (
+      <WorkoutDetailView
+        workout={viewingWorkout}
+        onClose={() => setViewingWorkoutId(null)}
+        onSaveEdited={async (updated) => {
+          await saveWorkout(updated);
+          onNotify?.('Séance mise à jour.');
+        }}
+        onDelete={async (id) => {
+          await deleteWorkout(id);
+          setViewingWorkoutId(null);
+          onNotify?.('Séance supprimée.');
+        }}
+      />
+    );
+  }
+
   return (
     <div className="space-y-5 pb-6">
       {/* iOS Large Title */}
@@ -203,7 +251,7 @@ export function SportTab({
         </h2>
       </div>
 
-      {/* Primary Hero Card */}
+      {/* Single Primary CTA */}
       <div className="ios-group p-4">
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -218,142 +266,195 @@ export function SportTab({
             <Dumbbell className="h-5 w-5" />
           </span>
         </div>
+
         <button
           type="button"
-          onClick={() => void startFromTemplate(undefined)}
-          className="mt-3.5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-[15px] font-semibold text-accent-fg transition active:opacity-80"
+          onClick={() => setLauncherOpen(true)}
+          className="mt-4 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-accent px-4 text-[16px] font-semibold text-accent-fg shadow-sm transition active:scale-[0.98] active:opacity-85"
         >
           <Play className="h-4 w-4 fill-current" />
-          <span>Démarrer une séance libre</span>
+          <span>Nouvelle séance</span>
         </button>
       </div>
 
-      {/* Templates Inset Group */}
-      <section className="space-y-1.5">
-        <div className="flex items-center justify-between px-4">
-          <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-            Modèles rapides
-          </h3>
+      {/* Collapsible History Accordion (collapsed by default) */}
+      <section>
+        <div className="ios-group overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((prev) => !prev)}
+            aria-expanded={historyOpen}
+            className="flex min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition active:bg-black/5 dark:active:bg-white/5"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-fill-light text-accent dark:bg-fill-dark">
+                <History className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[15.5px] font-semibold leading-tight">
+                  Historique des séances ({recentWorkouts.length})
+                </p>
+                <p className="mt-0.5 text-[12px] text-[#8E8E93] truncate">
+                  {recentWorkouts.length > 0
+                    ? `Dernière : ${recentWorkouts[0].title} · ${formatShortDate(recentWorkouts[0].date)}`
+                    : 'Aucune séance enregistrée'}
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-[#8E8E93] transition-transform duration-200 ${
+                historyOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {historyOpen && (
+            <div>
+              <div className="ios-hairline" />
+              {recentWorkouts.length === 0 ? (
+                <p className="p-5 text-center text-[13px] text-[#8E8E93]">
+                  Aucune séance terminée pour le moment.
+                </p>
+              ) : (
+                recentWorkouts.map((wk, idx) => {
+                  const totalSets = wk.exercises.reduce(
+                    (acc, ex) => acc + ex.sets.filter((s) => s.completed).length,
+                    0
+                  );
+                  return (
+                    <div key={wk.id}>
+                      {idx > 0 && <div className="ios-hairline ml-4" />}
+                      <div className="flex items-center pr-2">
+                        <button
+                          type="button"
+                          onClick={() => setViewingWorkoutId(wk.id)}
+                          className="flex min-h-[56px] min-w-0 flex-1 items-center justify-between gap-2 px-4 py-2 text-left transition active:bg-black/5 dark:active:bg-white/5"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[15px] font-semibold truncate">
+                                {wk.title}
+                              </span>
+                              <span className="shrink-0 text-[12.5px] text-[#8E8E93] tabular-nums">
+                                {formatShortDate(wk.date)}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[12.5px] text-[#8E8E93] truncate tabular-nums">
+                              {wk.exercises.length} exo{wk.exercises.length > 1 ? 's' : ''} ·{' '}
+                              {totalSets} série{totalSets > 1 ? 's' : ''}
+                              {wk.duration_sec ? ` · ${formatDuration(wk.duration_sec)}` : ''}
+                            </p>
+                          </div>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC] dark:text-[#48484A]" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void deleteWorkout(wk.id)}
+                          aria-label={`Supprimer ${wk.title}`}
+                          className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#8E8E93] transition hover:text-[#FF453A] active:opacity-60"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* New Workout Quick Launcher Bottom Sheet */}
+      <ModalSheet
+        open={launcherOpen}
+        onClose={() => setLauncherOpen(false)}
+        title="Nouvelle séance"
+        subtitle="Choisis ton programme ou pars d'une séance libre"
+        bgMode="grouped"
+      >
+        <div className="space-y-4">
+          <div className="ios-group">
+            {orderedTemplates.map((tpl, idx) => (
+              <div key={tpl.id}>
+                {idx > 0 && <div className="ios-hairline ml-4" />}
+                <div className="flex items-center pr-2">
+                  <button
+                    type="button"
+                    onClick={() => void startFromTemplate(tpl)}
+                    className="flex min-h-[62px] min-w-0 flex-1 items-center justify-between gap-3 px-4 py-2.5 text-left transition active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <p className="text-[16px] font-semibold truncate">
+                          {getLauncherLabel(tpl)}
+                        </p>
+                        {(tpl.dayLabel || tpl.durationLabel) && (
+                          <span className="shrink-0 rounded-full bg-fill-light px-2 py-0.5 text-[10.5px] font-medium text-[#8E8E93] dark:bg-fill-dark">
+                            {[tpl.dayLabel, tpl.durationLabel].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-[12px] text-[#8E8E93] truncate">
+                        {tpl.exercises.map((e) => e.name).join(' · ')}
+                      </p>
+                    </div>
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLauncherOpen(false);
+                      setEditingTemplate(tpl);
+                      setTemplateModalOpen(true);
+                    }}
+                    aria-label={`Modifier ${tpl.name}`}
+                    className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#8E8E93] transition active:opacity-60"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            <div className="ios-hairline ml-4" />
+
+            {/* 4. Séance libre */}
+            <button
+              type="button"
+              onClick={() => void startFromTemplate(undefined)}
+              className="flex min-h-[62px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition active:bg-black/5 dark:active:bg-white/5"
+            >
+              <div className="min-w-0">
+                <p className="text-[16px] font-semibold">Séance libre</p>
+                <p className="mt-0.5 text-[12px] text-[#8E8E93]">
+                  Séance vierge · ajoute tes exercices au fil de l'eau
+                </p>
+              </div>
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-success/15 text-success">
+                <Sparkles className="h-4 w-4" />
+              </span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
+              setLauncherOpen(false);
               setEditingTemplate(null);
               setTemplateModalOpen(true);
             }}
-            className="inline-flex min-h-[32px] items-center gap-1 text-[13px] font-semibold text-accent active:opacity-60"
+            className="flex min-h-[44px] w-full items-center justify-center gap-1.5 text-[14px] font-semibold text-accent active:opacity-60"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Modèle</span>
+            <Plus className="h-4 w-4" />
+            <span>Créer un modèle personnalisé</span>
           </button>
         </div>
-
-        <div className="ios-group">
-          {templates.map((tpl, idx) => (
-            <div key={tpl.id}>
-              {idx > 0 && <div className="ios-hairline ml-4" />}
-              <div className="flex items-center pr-2">
-                <button
-                  type="button"
-                  onClick={() => void startFromTemplate(tpl)}
-                  className="flex min-h-[58px] min-w-0 flex-1 items-center justify-between gap-3 px-4 py-2.5 text-left transition active:bg-black/5 dark:active:bg-white/5"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="text-[15.5px] font-semibold truncate">{tpl.name}</p>
-                      {(tpl.dayLabel || tpl.durationLabel) && (
-                        <span className="shrink-0 rounded-full bg-fill-light px-2 py-0.5 text-[10.5px] font-medium text-[#8E8E93] dark:bg-fill-dark">
-                          {[tpl.dayLabel, tpl.durationLabel].filter(Boolean).join(' · ')}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[12.5px] text-[#8E8E93] truncate">
-                      {tpl.exercises.map((e) => e.name).join(' · ')}
-                    </p>
-                  </div>
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingTemplate(tpl);
-                    setTemplateModalOpen(true);
-                  }}
-                  aria-label={`Modifier ${tpl.name}`}
-                  className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#8E8E93] transition active:opacity-60"
-                >
-                  <Pencil className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Recent Workouts Inset Group */}
-      <section className="space-y-1.5">
-        <h3 className="px-4 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-          Séances récentes
-        </h3>
-
-        {recentWorkouts.length === 0 ? (
-          <div className="ios-group p-6 text-center text-[13px] text-[#8E8E93]">
-            Aucune séance terminée pour le moment.
-          </div>
-        ) : (
-          <div className="ios-group">
-            {recentWorkouts.map((wk, idx) => {
-              const totalSets = wk.exercises.reduce(
-                (acc, ex) => acc + ex.sets.filter((s) => s.completed).length,
-                0
-              );
-              return (
-                <div key={wk.id}>
-                  {idx > 0 && <div className="ios-hairline ml-4" />}
-                  <div className="flex items-center pr-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveWorkoutId(wk.id);
-                        setActiveIdState(wk.id);
-                      }}
-                      className="flex min-h-[56px] min-w-0 flex-1 items-center justify-between gap-2 px-4 py-2 text-left transition active:bg-black/5 dark:active:bg-white/5"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[15px] font-semibold truncate">
-                            {wk.title}
-                          </span>
-                          <span className="shrink-0 text-[12.5px] text-[#8E8E93] tabular-nums">
-                            {formatShortDate(wk.date)}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[12.5px] text-[#8E8E93] truncate tabular-nums">
-                          {wk.exercises.length} exo{wk.exercises.length > 1 ? 's' : ''} ·{' '}
-                          {totalSets} série{totalSets > 1 ? 's' : ''}
-                          {wk.duration_sec ? ` · ${formatDuration(wk.duration_sec)}` : ''}
-                        </p>
-                      </div>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-[#C7C7CC] dark:text-[#48484A]" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void deleteWorkout(wk.id)}
-                      aria-label="Supprimer séance"
-                      className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#8E8E93] transition hover:text-[#FF453A] active:opacity-60"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      </ModalSheet>
 
       <TemplateFormModal
         open={templateModalOpen}

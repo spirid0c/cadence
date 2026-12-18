@@ -18,11 +18,14 @@ import type { Workout, WorkoutExercise, WorkoutSet } from '../../types';
 import { formatDuration } from '../../utils/date';
 import { generateId } from '../../utils/id';
 import {
+  buildPreFilledSets,
+  finalizeWorkoutExercises,
   getExerciseBestRecords,
   getLastExerciseSets,
   getLastPerformance,
   isSetPR,
   KNOWN_EXERCISES_DEFAULT,
+  resolveSetValues,
 } from '../../utils/workout';
 import { IOSActionSheet } from '../ios/IOSActionSheet';
 import { IOSSegmentedControl } from '../ios/IOSSegmentedControl';
@@ -78,24 +81,40 @@ function SetRow({
   useEffect(() => {
     const external =
       set.weight_kg !== null && set.weight_kg !== undefined ? String(set.weight_kg) : '';
-    const parsedDraft = Number(weightDraft.replace(',', '.'));
-    if (weightDraft === '' && external !== '') {
+    const trimmed = weightDraft.trim();
+    if (trimmed === '' && external !== '') {
       setWeightDraft(external);
-    } else if (set.weight_kg !== null && parsedDraft !== set.weight_kg && isFocused) {
+      return;
+    }
+    const parsedDraft = Number(trimmed.replace(',', '.'));
+    if (
+      set.weight_kg !== null &&
+      set.weight_kg !== undefined &&
+      (!Number.isFinite(parsedDraft) || parsedDraft !== set.weight_kg) &&
+      !trimmed.endsWith('.') &&
+      !trimmed.endsWith(',')
+    ) {
       setWeightDraft(external);
     }
-  }, [set.weight_kg, isFocused, weightDraft]);
+  }, [set.weight_kg]);
 
   useEffect(() => {
     const external =
       set.reps !== null && set.reps !== undefined ? String(set.reps) : '';
-    const parsedDraft = parseInt(repsDraft, 10);
-    if (repsDraft === '' && external !== '') {
+    const trimmed = repsDraft.trim();
+    if (trimmed === '' && external !== '') {
       setRepsDraft(external);
-    } else if (set.reps !== null && parsedDraft !== set.reps && isFocused) {
+      return;
+    }
+    const parsedDraft = parseInt(trimmed, 10);
+    if (
+      set.reps !== null &&
+      set.reps !== undefined &&
+      (!Number.isFinite(parsedDraft) || parsedDraft !== set.reps)
+    ) {
       setRepsDraft(external);
     }
-  }, [set.reps, isFocused, repsDraft]);
+  }, [set.reps]);
 
   const handleWeightChange = (raw: string) => {
     const normalized = raw.replace(',', '.');
@@ -322,6 +341,12 @@ export function ActiveWorkoutView({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
   }, [allWorkouts]);
 
+  const filteredKnownExercises = useMemo(() => {
+    const q = customExerciseName.trim().toLowerCase();
+    if (!q) return knownExercises;
+    return knownExercises.filter((name) => name.toLowerCase().includes(q));
+  }, [knownExercises, customExerciseName]);
+
   const updateExercise = (exId: string, updater: (ex: WorkoutExercise) => WorkoutExercise) => {
     const next: Workout = {
       ...workout,
@@ -332,11 +357,13 @@ export function ActiveWorkoutView({
 
   const handleAddSet = (ex: WorkoutExercise) => {
     const lastSet = ex.sets[ex.sets.length - 1];
+    const lastSets = getLastExerciseSets(ex.name, allWorkouts, workout.id);
+    const refSet = lastSets[ex.sets.length] ?? lastSets[lastSets.length - 1];
     const lastPerf = getLastPerformance(ex.name, allWorkouts, workout.id);
     const newSet: WorkoutSet = {
       id: generateId(),
-      weight_kg: lastSet?.weight_kg ?? lastPerf?.suggestedWeight ?? null,
-      reps: lastSet?.reps ?? null,
+      weight_kg: lastSet?.weight_kg ?? refSet?.weight_kg ?? lastPerf?.suggestedWeight ?? null,
+      reps: lastSet?.reps ?? refSet?.reps ?? null,
       completed: false,
     };
     updateExercise(ex.id, (curr) => ({
@@ -350,6 +377,7 @@ export function ActiveWorkoutView({
     let becameCompleted = false;
     let hitPR = false;
     const bestRecord = getExerciseBestRecords(ex.name, allWorkouts, workout.id);
+    const lastSets = getLastExerciseSets(ex.name, allWorkouts, workout.id);
 
     const next: Workout = {
       ...workout,
@@ -357,11 +385,12 @@ export function ActiveWorkoutView({
         if (rowEx.id !== ex.id) return rowEx;
         return {
           ...rowEx,
-          sets: rowEx.sets.map((s) => {
+          sets: rowEx.sets.map((s, idx) => {
             if (s.id !== setId) return s;
             const nextDone = !s.completed;
+            const resolved = nextDone ? resolveSetValues(s, idx, rowEx.sets, lastSets) : s;
             const updatedSet: WorkoutSet = {
-              ...s,
+              ...resolved,
               completed: nextDone,
               completed_at: nextDone ? new Date().toISOString() : undefined,
             };
@@ -386,25 +415,23 @@ export function ActiveWorkoutView({
   const handleAddExercise = (name: string) => {
     const clean = name.trim();
     if (!clean) return;
-    const lastPerf = getLastPerformance(clean, allWorkouts, workout.id);
-    const newSetId = generateId();
+    const lastSets = getLastExerciseSets(clean, allWorkouts, workout.id);
+    const prefilled = buildPreFilledSets(
+      clean,
+      lastSets.length > 0 ? lastSets.length : 1,
+      allWorkouts,
+      workout.id
+    );
     const newExercise: WorkoutExercise = {
       id: generateId(),
       name: clean,
-      sets: [
-        {
-          id: newSetId,
-          weight_kg: lastPerf?.suggestedWeight ?? null,
-          reps: null,
-          completed: false,
-        },
-      ],
+      sets: prefilled,
     };
     void onChangeWorkout({
       ...workout,
       exercises: [...workout.exercises, newExercise],
     });
-    setFocusedSetId(newSetId);
+    setFocusedSetId(prefilled[0]?.id ?? null);
     setCustomExerciseName('');
     setAddExerciseOpen(false);
   };
@@ -457,7 +484,17 @@ export function ActiveWorkoutView({
 
           <button
             type="button"
-            onClick={() => void onFinishWorkout({ ...workout, notes: notesDraft })}
+            onClick={() =>
+              void onFinishWorkout({
+                ...workout,
+                notes: notesDraft,
+                exercises: finalizeWorkoutExercises(
+                  workout.exercises,
+                  allWorkouts,
+                  workout.id
+                ),
+              })
+            }
             className="min-h-[38px] shrink-0 rounded-full bg-success px-4 text-[14px] font-bold text-black transition active:opacity-75"
           >
             Terminer
@@ -503,6 +540,14 @@ export function ActiveWorkoutView({
       )}
 
       {/* Exercises */}
+      {workout.exercises.length === 0 ? (
+        <div className="ios-group p-6 text-center">
+          <p className="text-[15px] font-semibold">Séance libre prête</p>
+          <p className="mt-1 text-[13px] text-[#8E8E93]">
+            Ajoute un exercice ci-dessous : tes dernières perfs seront pré-remplies automatiquement.
+          </p>
+        </div>
+      ) : null}
       <div className="space-y-3">
         {workout.exercises.map((ex) => {
           const lastPerf = getLastPerformance(ex.name, allWorkouts, workout.id);
@@ -718,22 +763,38 @@ export function ActiveWorkoutView({
 
           <div className="space-y-1.5">
             <p className="px-2 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-              Exercices fréquents
+              {customExerciseName.trim() ? 'Suggestions' : 'Exercices fréquents'}
             </p>
             <div className="ios-group">
-              {knownExercises.map((exName, idx) => (
-                <div key={exName}>
-                  {idx > 0 && <div className="ios-hairline ml-4" />}
-                  <button
-                    type="button"
-                    onClick={() => handleAddExercise(exName)}
-                    className="flex min-h-[48px] w-full items-center justify-between px-4 text-left text-[15px] font-medium transition active:bg-black/5 dark:active:bg-white/5"
-                  >
-                    <span>{exName}</span>
-                    <Plus className="h-4 w-4 text-accent" />
-                  </button>
-                </div>
-              ))}
+              {filteredKnownExercises.length === 0 ? (
+                <p className="px-4 py-3 text-[13px] text-[#8E8E93]">
+                  Aucun exercice existant trouvé — clique sur « Ajouter » pour le créer.
+                </p>
+              ) : (
+                filteredKnownExercises.map((exName, idx) => {
+                  const perf = getLastPerformance(exName, allWorkouts, workout.id);
+                  return (
+                    <div key={exName}>
+                      {idx > 0 && <div className="ios-hairline ml-4" />}
+                      <button
+                        type="button"
+                        onClick={() => handleAddExercise(exName)}
+                        className="flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-2 text-left transition active:bg-black/5 dark:active:bg-white/5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[15px] font-medium truncate">{exName}</p>
+                          {perf && (
+                            <p className="text-[11.5px] text-[#8E8E93] truncate tabular-nums">
+                              {perf.summary}
+                            </p>
+                          )}
+                        </div>
+                        <Plus className="h-4 w-4 shrink-0 text-accent" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
