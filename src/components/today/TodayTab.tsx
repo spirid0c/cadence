@@ -1,12 +1,14 @@
 import {
   ArrowUp,
   Calendar,
+  CalendarClock,
   ChevronDown,
   ChevronRight,
   Clock,
   GraduationCap,
   Inbox,
   Lightbulb,
+  List,
   Plus,
   SlidersHorizontal,
   Trash2,
@@ -38,6 +40,7 @@ import {
 import { IOSSegmentedControl } from '../ios/IOSSegmentedControl';
 import { IOSSpinner } from '../ios/IOSSpinner';
 import { ModalSheet } from '../layout/ModalSheet';
+import { DayScheduleView } from './DayScheduleView';
 import { ScheduleEventRow } from './ScheduleEventRow';
 import { TaskFormModal } from './TaskFormModal';
 import { TaskItem } from './TaskItem';
@@ -53,8 +56,10 @@ interface TodayTabProps {
 }
 
 type TodaySubView = 'today' | 'inbox' | 'ideas';
+type DayViewMode = 'list' | 'schedule';
 type StatusFilter = 'all' | 'todo' | 'done';
 type InboxGroupBy = 'priority' | 'category';
+const VIEW_MODE_KEY = 'cadence_today_view_mode';
 
 const CATEGORY_FILTERS: Array<'Toutes' | TaskCategory> = [
   'Toutes',
@@ -117,6 +122,13 @@ export function TodayTab({
   const [subView, setSubView] = useState<TodaySubView>('today');
   const [selectedDate, setSelectedDate] = useState<string>(() => toDateKey());
   const [weekView, setWeekView] = useState(false);
+  const [dayViewMode, setDayViewMode] = useState<DayViewMode>(() => {
+    try {
+      return localStorage.getItem(VIEW_MODE_KEY) === 'schedule' ? 'schedule' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
   const [showClasses, setShowClasses] = useState(true);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [completedOpen, setCompletedOpen] = useState(false);
@@ -136,6 +148,15 @@ export function TodayTab({
   const [pullDist, setPullDist] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const pullStartY = useRef<number | null>(null);
+
+  const setAndPersistDayViewMode = (mode: DayViewMode) => {
+    setDayViewMode(mode);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, mode);
+    } catch {
+      // Ignore storage write error
+    }
+  };
 
   useEffect(() => {
     if (externalCreateSignal > 0) {
@@ -690,7 +711,74 @@ export function TodayTab({
             </div>
           )}
 
-          {filteredTasks.length === 0 &&
+          {!weekView && (
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-[10px] bg-[#E5E5EA]/75 p-0.5 dark:bg-card-dark">
+                <button
+                  type="button"
+                  onClick={() => setAndPersistDayViewMode('list')}
+                  aria-pressed={dayViewMode === 'list'}
+                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-semibold transition ${
+                    dayViewMode === 'list'
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-fill-dark dark:text-white'
+                      : 'text-[#8E8E93] active:opacity-70'
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  <span>Liste</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAndPersistDayViewMode('schedule')}
+                  aria-pressed={dayViewMode === 'schedule'}
+                  className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-[8px] px-3 text-[12.5px] font-semibold transition ${
+                    dayViewMode === 'schedule'
+                      ? 'bg-white text-slate-900 shadow-sm dark:bg-fill-dark dark:text-white'
+                      : 'text-[#8E8E93] active:opacity-70'
+                  }`}
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  <span>Planning</span>
+                </button>
+              </div>
+
+              {dayClasses.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowClasses((v) => !v)}
+                  className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-3 text-[11.5px] font-semibold transition active:opacity-70 ${
+                    showClasses
+                      ? 'bg-[#5E81F4]/18 text-[#5E81F4]'
+                      : 'bg-fill-light text-[#8E8E93] dark:bg-fill-dark'
+                  }`}
+                >
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  <span>
+                    {showClasses ? `Cours (${dayClasses.length})` : `Afficher cours (${dayClasses.length})`}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {!weekView && dayViewMode === 'schedule' ? (
+            <DayScheduleView
+              selectedDate={selectedDate}
+              isToday={isTodaySelected}
+              nowMinutes={nowInfo.mins}
+              nowLabel={nowInfo.label}
+              timedTasks={singleDayGroups.timed}
+              untimedTasks={singleDayGroups.untimed}
+              completedTasks={singleDayGroups.completed}
+              classes={dayClasses}
+              showClasses={showClasses}
+              goalsById={goalsById}
+              onToggleTask={(t) => void toggleTask(t)}
+              onDeleteTask={(id) => void deleteTask(id)}
+              onEditTask={openEdit}
+              onCreateInSlot={openCreateInSlot}
+            />
+          ) : filteredTasks.length === 0 &&
           (weekView ? !groupedByDay || groupedByDay.length === 0 : timelineItems.length === 0) ? (
             <div className="ios-group px-5 py-8 text-center">
               <p className="text-[15px] font-medium text-slate-700 dark:text-white/90">
