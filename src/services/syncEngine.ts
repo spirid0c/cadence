@@ -19,6 +19,7 @@ import { deserializeRecord, serializeRecord } from './syncMappers';
 import { loadTemplates, saveTemplates } from './templates';
 import { toDateKey } from '../utils/date';
 import {
+  computeDsRevisionTasks,
   computeOverdueTaskRollovers,
   parseTimeBlockInterval,
   type TimeInterval,
@@ -125,14 +126,15 @@ export async function deleteTask(id: string): Promise<void> {
 
 export async function rolloverOverdueTasks(): Promise<Task[]> {
   const allTasks = await db.tasks.toArray();
+  const allSchedule = await db.scheduleEvents.toArray();
   const now = new Date();
   const todayKey = toDateKey(now);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const nowIso = now.toISOString();
 
-  const todayClasses = await db.scheduleEvents.where('date').equals(todayKey).toArray();
   const classIntervals: TimeInterval[] = [];
-  for (const ev of todayClasses) {
-    if (ev.cancelled) continue;
+  for (const ev of allSchedule) {
+    if (ev.date !== todayKey || ev.cancelled) continue;
     const iv = parseTimeBlockInterval(ev.time_block);
     if (iv) classIntervals.push({ start: iv.start, end: iv.end });
   }
@@ -141,15 +143,28 @@ export async function rolloverOverdueTasks(): Promise<Task[]> {
     allTasks,
     todayKey,
     nowMinutes,
-    now.toISOString(),
+    nowIso,
     classIntervals
   );
-  if (updates.length === 0) return [];
 
   for (const task of updates) {
     await db.tasks.put(task);
     await enqueueOp('Tasks', 'upsert', task.id, task as unknown as Record<string, unknown>);
   }
+
+  const mergedTasks = updates.length > 0 ? await db.tasks.toArray() : allTasks;
+  const dsRevisions = computeDsRevisionTasks(
+    mergedTasks,
+    allSchedule,
+    todayKey,
+    nowMinutes,
+    nowIso
+  );
+  for (const rev of dsRevisions) {
+    await db.tasks.put(rev);
+    await enqueueOp('Tasks', 'upsert', rev.id, rev as unknown as Record<string, unknown>);
+  }
+
   return updates;
 }
 

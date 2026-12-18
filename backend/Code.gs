@@ -541,6 +541,7 @@ function processAiSportLog_() {
 function buildSummaryPayload_() {
   processAiSportLog_();
   rolloverOverdueTasks_();
+  syncDsRevisions_();
   var today = formatDateToday_();
   var tasks = readSheetRows_('Tasks');
   var goals = readSheetRows_('Goals');
@@ -656,6 +657,7 @@ function doGet(e) {
     if (action === 'bootstrap') {
       processAiSportLog_();
       rolloverOverdueTasks_();
+      syncDsRevisions_();
       var data = {};
       var names = Object.keys(SHEET_SCHEMAS);
       for (var i = 0; i < names.length; i++) {
@@ -1716,6 +1718,7 @@ function saveNotifiedAgentIds_(ids) {
  */
 function checkAndSendReminders() {
   rolloverOverdueTasks_();
+  syncDsRevisions_();
   if (getPushSubscriptions_().length === 0) return;
 
   var tz = 'Europe/Paris';
@@ -2068,12 +2071,26 @@ function rolloverOverdueTasks_() {
 
   var overdue = [];
   var occupied = [];
+  var existingIds = {};
+  for (var idx0 = 0; idx0 < tasks.length; idx0++) {
+    existingIds[String(tasks[idx0].id || '')] = true;
+  }
+
   for (var i = 0; i < tasks.length; i++) {
     var t = tasks[i];
     if (t.category === 'Idées' || Boolean(t.completed)) continue;
     var d = String(t.date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
     if (d < today) {
+      // Ne pas reporter une révision DS si le partiel est passé ou si aujourd'hui a déjà sa révision
+      var dsMatch = String(t.id || '').match(/^ds-rev-(\d{4}-\d{2}-\d{2})-(.+)-\d{4}-\d{2}-\d{2}$/);
+      if (dsMatch) {
+        var examDate = dsMatch[1];
+        var examSlug = dsMatch[2];
+        if (today >= examDate || existingIds['ds-rev-' + examDate + '-' + examSlug + '-' + today]) {
+          continue;
+        }
+      }
       overdue.push(t);
     } else if (d === today) {
       var iv = parseTimeBlockInterval_(t.time_block);
@@ -2330,5 +2347,159 @@ function getScheduleEvents_(forceRefresh) {
     return events;
   } catch (e) {
     return [];
+  }
+}
+
+// ============================================================================
+// Planification automatique des révisions DS (tous les jours de J-14 à J-1)
+// ============================================================================
+
+function addDaysToDateKey_(dateKey, deltaDays) {
+  var parts = String(dateKey || '').split('-');
+  if (parts.length !== 3) return '';
+  var d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10), 12, 0, 0));
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  var y = d.getUTCFullYear();
+  var m = d.getUTCMonth() + 1;
+  var day = d.getUTCDate();
+  return y + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+}
+
+function diffDaysDateKeys_(fromKey, toKey) {
+  var p1 = String(fromKey || '').split('-');
+  var p2 = String(toKey || '').split('-');
+  if (p1.length !== 3 || p2.length !== 3) return 0;
+  var d1 = Date.UTC(parseInt(p1[0], 10), parseInt(p1[1], 10) - 1, parseInt(p1[2], 10));
+  var d2 = Date.UTC(parseInt(p2[0], 10), parseInt(p2[1], 10) - 1, parseInt(p2[2], 10));
+  return Math.round((d2 - d1) / (24 * 60 * 60 * 1000));
+}
+
+function slugifySubject_(str) {
+  return stripAccentsLower_(str)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'ds';
+}
+
+function syncDsRevisions_() {
+  var events = getScheduleEvents_(false);
+  if (!events || events.length === 0) return 0;
+
+  var tz = 'Europe/Paris';
+  var now = new Date();
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var nowMin =
+    parseInt(Utilities.formatDate(now, tz, 'H'), 10) * 60 +
+    parseInt(Utilities.formatDate(now, tz, 'm'), 10);
+
+  // Collecter les DS uniques à venir (par date + matière)
+  var dsList = [];
+  var dsSeen = {};
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i];
+    if (ev.cancelled) continue;
+    if (ev.course_type !== 'DS') continue;
+    if (!ev.date || ev.date <= today) continue;
+    var subject = String(ev.subject || ev.title || 'Partiel').trim();
+    var slug = slugifySubject_(subject);
+    var dsKey = ev.date + ':' + slug;
+    if (dsSeen[dsKey]) continue;
+    dsSeen[dsKey] = true;
+    dsList.push({
+      examDate: ev.date,
+      subject: subject,
+      slug: slug,
+      timeBlock: ev.time_block || '',
+      location: ev.location || '',
+    });
+  }
+
+  if (dsList.length === 0) return 0;
+
+  var tasks = readSheetRows_('Tasks');
+  var existingIds = {};
+  var occupiedByDate = {};
+
+  for (var tIdx = 0; tIdx < tasks.length; tIdx++) {
+    var tk = tasks[tIdx];
+    existingIds[String(tk.id || '')] = true;
+    if (!tk.date || tk.completed || tk.category === 'Idées') continue;
+    var tkIv = parseTimeBlockInterval_(tk.time_block);
+    if (tkIv) {
+      if (!occupiedByDate[tk.date]) occupiedByDate[tk.date] = [];
+      occupiedByDate[tk.date].push({ start: tkIv.start, end: tkIv.end });
+    }
+  }
+
+  for (var eIdx = 0; eIdx < events.length; eIdx++) {
+    var ce = events[eIdx];
+    if (ce.cancelled || !ce.date) continue;
+    var ceIv = parseTimeBlockInterval_(ce.time_block);
+    if (ceIv) {
+      if (!occupiedByDate[ce.date]) occupiedByDate[ce.date] = [];
+      occupiedByDate[ce.date].push({ start: ceIv.start, end: ceIv.end });
+    }
+  }
+
+  var toCreate = [];
+  var nowIso = now.toISOString();
+
+  for (var dIdx = 0; dIdx < dsList.length; dIdx++) {
+    var ds = dsList[dIdx];
+    var startDay = addDaysToDateKey_(ds.examDate, -14);
+    if (startDay < today) startDay = today;
+    var endDay = addDaysToDateKey_(ds.examDate, -1);
+
+    var cursor = startDay;
+    while (cursor && cursor <= endDay) {
+      var taskId = 'ds-rev-' + ds.examDate + '-' + ds.slug + '-' + cursor;
+      if (!existingIds[taskId]) {
+        if (!occupiedByDate[cursor]) occupiedByDate[cursor] = [];
+        var minStart = cursor === today ? nowMin : undefined;
+        var slot = findMostAvailableSlot_(occupiedByDate[cursor], 60, minStart);
+        if (slot) {
+          occupiedByDate[cursor].push({ start: slot.start, end: slot.end });
+        }
+        var daysLeft = diffDaysDateKeys_(cursor, ds.examDate);
+        toCreate.push({
+          id: taskId,
+          title: 'Révisions DS : ' + ds.subject + ' (J-' + daysLeft + ')',
+          date: cursor,
+          time_block: slot ? slot.formatted : '',
+          priority: 'high',
+          category: 'Études',
+          goal_id: '',
+          completed: false,
+          completed_at: '',
+          notes:
+            'Partiel le ' +
+            ds.examDate +
+            (ds.timeBlock ? ' (' + ds.timeBlock + ')' : '') +
+            (ds.location ? ' · ' + ds.location : ''),
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+        existingIds[taskId] = true;
+      }
+      cursor = addDaysToDateKey_(cursor, 1);
+    }
+  }
+
+  if (toCreate.length === 0) return 0;
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    var sheet = ensureSheet_('Tasks');
+    for (var cIdx = 0; cIdx < toCreate.length; cIdx++) {
+      upsertRecordById_(sheet, 'Tasks', toCreate[cIdx]);
+    }
+    return toCreate.length;
+  } catch (e) {
+    return 0;
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (e) {}
   }
 }

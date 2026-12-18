@@ -1,5 +1,5 @@
-import type { Task, TaskPriority } from '../types';
-import { formatTimeBlock } from './date';
+import type { ScheduleEvent, Task, TaskPriority } from '../types';
+import { addDays, formatTimeBlock, parseDateKey } from './date';
 
 export const DAY_START_MIN = 8 * 60 + 30; // 08:30
 export const DAY_END_MIN = 21 * 60 + 30; // 21:30
@@ -237,15 +237,28 @@ export function computeOverdueTaskRollovers(
   nowIso: string = new Date().toISOString(),
   extraOccupied: TimeInterval[] = []
 ): Task[] {
+  const existingIds = new Set(tasks.map((t) => t.id));
   const overdue = tasks
-    .filter(
-      (t) =>
-        Boolean(t.date) &&
-        /^\d{4}-\d{2}-\d{2}$/.test(t.date) &&
-        t.date < todayKey &&
-        !t.completed &&
-        t.category !== 'Idées'
-    )
+    .filter((t) => {
+      if (
+        !t.date ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(t.date) ||
+        t.date >= todayKey ||
+        t.completed ||
+        t.category === 'Idées'
+      ) {
+        return false;
+      }
+      // Do not roll over DS revision if exam has passed or today already has that revision
+      const dsMatch = t.id.match(/^ds-rev-(\d{4}-\d{2}-\d{2})-(.+)-\d{4}-\d{2}-\d{2}$/);
+      if (dsMatch) {
+        const [, examDate, examSlug] = dsMatch;
+        if (todayKey >= examDate || existingIds.has(`ds-rev-${examDate}-${examSlug}-${todayKey}`)) {
+          return false;
+        }
+      }
+      return true;
+    })
     .sort((a, b) => {
       const pr = priorityRank(a.priority) - priorityRank(b.priority);
       if (pr !== 0) return pr;
@@ -282,4 +295,118 @@ export function computeOverdueTaskRollovers(
   }
 
   return updates;
+}
+
+function slugifySubject(input: string): string {
+  return (
+    input
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'ds'
+  );
+}
+
+function diffDaysKeys(fromKey: string, toKey: string): number {
+  const d1 = parseDateKey(fromKey).getTime();
+  const d2 = parseDateKey(toKey).getTime();
+  return Math.round((d2 - d1) / (24 * 60 * 60 * 1000));
+}
+
+export function computeDsRevisionTasks(
+  tasks: Task[],
+  scheduleEvents: ScheduleEvent[],
+  todayKey: string,
+  nowMinutes?: number,
+  nowIso: string = new Date().toISOString()
+): Task[] {
+  const dsList: Array<{
+    examDate: string;
+    subject: string;
+    slug: string;
+    timeBlock: string;
+    location: string;
+  }> = [];
+  const dsSeen = new Set<string>();
+
+  for (const ev of scheduleEvents) {
+    if (ev.cancelled || ev.course_type !== 'DS') continue;
+    if (!ev.date || ev.date <= todayKey) continue;
+    const subject = (ev.subject || ev.title || 'Partiel').trim();
+    const slug = slugifySubject(subject);
+    const key = `${ev.date}:${slug}`;
+    if (dsSeen.has(key)) continue;
+    dsSeen.add(key);
+    dsList.push({
+      examDate: ev.date,
+      subject,
+      slug,
+      timeBlock: ev.time_block || '',
+      location: ev.location || '',
+    });
+  }
+
+  if (dsList.length === 0) return [];
+
+  const existingIds = new Set(tasks.map((t) => t.id));
+  const occupiedByDate = new Map<string, TimeInterval[]>();
+  const addOccupied = (dateKey: string, iv: TimeInterval) => {
+    const list = occupiedByDate.get(dateKey) ?? [];
+    list.push(iv);
+    occupiedByDate.set(dateKey, list);
+  };
+
+  for (const t of tasks) {
+    if (!t.date || t.completed || t.category === 'Idées') continue;
+    const iv = parseTimeBlockInterval(t.time_block);
+    if (iv) addOccupied(t.date, { start: iv.start, end: iv.end });
+  }
+  for (const ev of scheduleEvents) {
+    if (ev.cancelled || !ev.date) continue;
+    const iv = parseTimeBlockInterval(ev.time_block);
+    if (iv) addOccupied(ev.date, { start: iv.start, end: iv.end });
+  }
+
+  const created: Task[] = [];
+  for (const ds of dsList) {
+    const rawStart = addDays(ds.examDate, -14);
+    const startDay = rawStart < todayKey ? todayKey : rawStart;
+    const endDay = addDays(ds.examDate, -1);
+
+    let cursor = startDay;
+    while (cursor <= endDay) {
+      const taskId = `ds-rev-${ds.examDate}-${ds.slug}-${cursor}`;
+      if (!existingIds.has(taskId)) {
+        const occ = occupiedByDate.get(cursor) ?? [];
+        const slot = findMostAvailableSlot(
+          occ,
+          DEFAULT_TASK_DURATION_MIN,
+          cursor === todayKey ? nowMinutes : undefined
+        );
+        if (slot) {
+          addOccupied(cursor, { start: slot.start, end: slot.end });
+        }
+        const daysLeft = diffDaysKeys(cursor, ds.examDate);
+        created.push({
+          id: taskId,
+          title: `Révisions DS : ${ds.subject} (J-${daysLeft})`,
+          date: cursor,
+          time_block: slot ? slot.formatted : '',
+          priority: 'high',
+          category: 'Études',
+          status: 'scheduled',
+          completed: false,
+          notes: `Partiel le ${ds.examDate}${ds.timeBlock ? ` (${ds.timeBlock})` : ''}${ds.location ? ` · ${ds.location}` : ''}`,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+        existingIds.add(taskId);
+      }
+      cursor = addDays(cursor, 1);
+    }
+  }
+
+  return created;
 }
