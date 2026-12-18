@@ -540,6 +540,7 @@ function processAiSportLog_() {
 
 function buildSummaryPayload_() {
   processAiSportLog_();
+  rolloverOverdueTasks_();
   var today = formatDateToday_();
   var tasks = readSheetRows_('Tasks');
   var goals = readSheetRows_('Goals');
@@ -631,6 +632,7 @@ function doGet(e) {
 
     if (action === 'bootstrap') {
       processAiSportLog_();
+      rolloverOverdueTasks_();
       var data = {};
       var names = Object.keys(SHEET_SCHEMAS);
       for (var i = 0; i < names.length; i++) {
@@ -1672,6 +1674,7 @@ function saveNotifiedAgentIds_(ids) {
  * Exécutée automatiquement toutes les 5 minutes via setupNotificationTrigger().
  */
 function checkAndSendReminders() {
+  rolloverOverdueTasks_();
   if (getPushSubscriptions_().length === 0) return;
 
   var tz = 'Europe/Paris';
@@ -1881,4 +1884,213 @@ function removeNotificationTrigger() {
   var msg = removed + ' déclencheur(s) supprimé(s).';
   Logger.log(msg);
   return msg;
+}
+
+// ============================================================================
+// Report automatique des tâches non terminées au lendemain (créneau le plus libre)
+// ============================================================================
+
+function parseTimeBlockInterval_(tb) {
+  var norm = normalizeTimeBlock(tb);
+  if (!norm) return null;
+  var re = /(\d{1,2})\s*[:hH]\s*(\d{2})?/g;
+  var matches = [];
+  var m;
+  while ((m = re.exec(norm)) !== null) {
+    matches.push(m);
+  }
+  if (matches.length === 0) return null;
+
+  var startH = parseInt(matches[0][1], 10);
+  var startM = matches[0][2] ? parseInt(matches[0][2], 10) : 0;
+  if (isNaN(startH) || isNaN(startM) || startH > 23 || startM > 59) return null;
+  var start = startH * 60 + startM;
+
+  var duration = 60;
+  if (matches.length >= 2) {
+    var endH = parseInt(matches[1][1], 10);
+    var endM = matches[1][2] ? parseInt(matches[1][2], 10) : 0;
+    if (!isNaN(endH) && !isNaN(endM) && endH <= 24 && endM <= 59) {
+      var rawEnd = endH * 60 + endM;
+      if (rawEnd > start) {
+        duration = Math.max(15, Math.min(240, rawEnd - start));
+      }
+    }
+  }
+  return {
+    start: start,
+    end: Math.min(24 * 60, start + duration),
+    duration: duration,
+  };
+}
+
+function formatMinutesAsTime_(mins) {
+  var clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(mins)));
+  var h = Math.floor(clamped / 60);
+  var m = clamped % 60;
+  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+}
+
+function findLargestGapInWindow_(occupied, durationMin, windowStart, windowEnd) {
+  if (windowEnd - windowStart < durationMin) return null;
+  var clipped = [];
+  for (var i = 0; i < occupied.length; i++) {
+    var s = Math.max(windowStart, occupied[i].start);
+    var e = Math.min(windowEnd, occupied[i].end);
+    if (e > s) clipped.push({ start: s, end: e });
+  }
+  clipped.sort(function (a, b) {
+    return a.start - b.start || a.end - b.end;
+  });
+
+  var merged = [];
+  for (var j = 0; j < clipped.length; j++) {
+    var last = merged.length > 0 ? merged[merged.length - 1] : null;
+    if (!last || clipped[j].start > last.end) {
+      merged.push({ start: clipped[j].start, end: clipped[j].end });
+    } else if (clipped[j].end > last.end) {
+      last.end = clipped[j].end;
+    }
+  }
+
+  var gaps = [];
+  var cursor = windowStart;
+  for (var k = 0; k < merged.length; k++) {
+    if (merged[k].start > cursor) {
+      gaps.push({
+        start: cursor,
+        end: merged[k].start,
+        length: merged[k].start - cursor,
+        afterTask: cursor > windowStart,
+      });
+    }
+    if (merged[k].end > cursor) cursor = merged[k].end;
+  }
+  if (windowEnd > cursor) {
+    gaps.push({
+      start: cursor,
+      end: windowEnd,
+      length: windowEnd - cursor,
+      afterTask: cursor > windowStart,
+    });
+  }
+
+  var best = null;
+  for (var g = 0; g < gaps.length; g++) {
+    if (gaps[g].length < durationMin) continue;
+    if (!best || gaps[g].length > best.length || (gaps[g].length === best.length && gaps[g].start < best.start)) {
+      best = gaps[g];
+    }
+  }
+  if (!best) return null;
+
+  var start = best.start;
+  if (best.afterTask && best.length >= durationMin + 15) {
+    start = best.start + 15;
+  }
+  var rounded = Math.ceil(start / 15) * 15;
+  if (rounded + durationMin <= best.end) {
+    start = rounded;
+  }
+  var end = start + durationMin;
+  return {
+    start: start,
+    end: end,
+    formatted: formatMinutesAsTime_(start) + ' - ' + formatMinutesAsTime_(end),
+  };
+}
+
+function findMostAvailableSlot_(occupied, durationMin, nowMinutes) {
+  var DAY_START = 8 * 60 + 30;
+  var DAY_END = 21 * 60 + 30;
+  var safeDur = Math.max(15, Math.min(240, durationMin || 60));
+  var preferredStart =
+    typeof nowMinutes === 'number'
+      ? Math.max(DAY_START, Math.ceil(nowMinutes / 15) * 15)
+      : DAY_START;
+
+  if (preferredStart < DAY_END) {
+    var slot = findLargestGapInWindow_(occupied, safeDur, preferredStart, DAY_END);
+    if (slot) return slot;
+  }
+  if (preferredStart > DAY_START) {
+    return findLargestGapInWindow_(occupied, safeDur, DAY_START, DAY_END);
+  }
+  return null;
+}
+
+function rolloverOverdueTasks_() {
+  var tz = 'Europe/Paris';
+  var now = new Date();
+  var today = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var tasks = readSheetRows_('Tasks');
+
+  var overdue = [];
+  var occupied = [];
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i];
+    if (t.category === 'Idées' || Boolean(t.completed)) continue;
+    var d = String(t.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    if (d < today) {
+      overdue.push(t);
+    } else if (d === today) {
+      var iv = parseTimeBlockInterval_(t.time_block);
+      if (iv) occupied.push({ start: iv.start, end: iv.end });
+    }
+  }
+
+  if (overdue.length === 0) return 0;
+
+  var prioRank = function (p) {
+    return p === 'high' ? 0 : p === 'medium' ? 1 : 2;
+  };
+  overdue.sort(function (a, b) {
+    var pr = prioRank(a.priority) - prioRank(b.priority);
+    if (pr !== 0) return pr;
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    return String(a.time_block || '').localeCompare(String(b.time_block || ''));
+  });
+
+  var nowMin =
+    parseInt(Utilities.formatDate(now, tz, 'H'), 10) * 60 +
+    parseInt(Utilities.formatDate(now, tz, 'm'), 10);
+  var nowIso = now.toISOString();
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    var sheet = ensureSheet_('Tasks');
+    for (var j = 0; j < overdue.length; j++) {
+      var item = overdue[j];
+      var orig = parseTimeBlockInterval_(item.time_block);
+      var duration = orig ? orig.duration : 60;
+      var slot = findMostAvailableSlot_(occupied, duration, nowMin);
+      if (slot) {
+        occupied.push({ start: slot.start, end: slot.end });
+      }
+      var updated = {
+        id: item.id,
+        title: item.title,
+        date: today,
+        time_block: slot ? slot.formatted : '',
+        priority: item.priority || 'medium',
+        category: item.category || 'Perso',
+        goal_id: item.goal_id || '',
+        completed: false,
+        completed_at: '',
+        notes: item.notes || '',
+        created_at: item.created_at || nowIso,
+        updated_at: nowIso,
+      };
+      upsertRecordById_(sheet, 'Tasks', updated);
+    }
+    return overdue.length;
+  } catch (e) {
+    return 0;
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (e) {}
+  }
 }

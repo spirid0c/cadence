@@ -16,6 +16,8 @@ import {
 } from './config';
 import { deserializeRecord, serializeRecord } from './syncMappers';
 import { loadTemplates, saveTemplates } from './templates';
+import { toDateKey } from '../utils/date';
+import { computeOverdueTaskRollovers } from '../utils/taskRollover';
 
 export interface SyncRuntimeState {
   isOnline: boolean;
@@ -114,6 +116,21 @@ export async function toggleTask(task: Task): Promise<Task> {
 export async function deleteTask(id: string): Promise<void> {
   await db.tasks.delete(id);
   await enqueueOp('Tasks', 'delete', id, { id });
+}
+
+export async function rolloverOverdueTasks(): Promise<Task[]> {
+  const allTasks = await db.tasks.toArray();
+  const now = new Date();
+  const todayKey = toDateKey(now);
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const updates = computeOverdueTaskRollovers(allTasks, todayKey, nowMinutes, now.toISOString());
+  if (updates.length === 0) return [];
+
+  for (const task of updates) {
+    await db.tasks.put(task);
+    await enqueueOp('Tasks', 'upsert', task.id, task as unknown as Record<string, unknown>);
+  }
+  return updates;
 }
 
 export async function saveWorkout(workout: Workout): Promise<void> {
@@ -358,6 +375,8 @@ export async function syncNow(manual = false): Promise<{ ok: boolean; message: s
         await mergeSheet<AgentAction>('AgentActions', db.agentActions);
       }
     );
+
+    await rolloverOverdueTasks();
 
     const nowIso = new Date().toISOString();
     setLastSyncAt(nowIso);

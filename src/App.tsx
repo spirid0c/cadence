@@ -15,7 +15,7 @@ import { useRestTimer } from './hooks/useRestTimer';
 import { useSyncStatus } from './hooks/useSyncStatus';
 import { useTheme } from './hooks/useTheme';
 import { getRestPrefs, saveRestPrefs } from './services/config';
-import { initAutoSync, syncNow } from './services/syncEngine';
+import { initAutoSync, rolloverOverdueTasks, syncNow } from './services/syncEngine';
 import type { TabId } from './types';
 
 const TAB_TITLES: Record<TabId, string> = {
@@ -47,10 +47,28 @@ export function App() {
   const pendingAgentCount = agentActions.filter((a) => a.status === 'pending').length;
 
   useEffect(() => {
-    void seedDemoDataIfEmpty().then((migrated) => {
+    const runRollover = async () => {
+      const moved = await rolloverOverdueTasks();
+      if (moved.length === 1) {
+        const slot = moved[0].time_block ? ` (${moved[0].time_block})` : '';
+        setToast(`1 tâche reportée à aujourd'hui${slot}.`);
+      } else if (moved.length > 1) {
+        setToast(`${moved.length} tâches non terminées reportées à aujourd'hui.`);
+      }
+    };
+
+    void seedDemoDataIfEmpty().then(async (migrated) => {
       if (migrated) setDataVersion((v) => v + 1);
+      await runRollover();
     });
-    const cleanup = initAutoSync();
+    const cleanupSync = initAutoSync();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runRollover();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     // iPhone 15 Pro Action Button URL shortcuts: /?action=new-task | start-workout | ai-chat
     const params = new URLSearchParams(window.location.search);
@@ -71,7 +89,10 @@ export function App() {
       window.history.replaceState({}, '', window.location.pathname);
     }
 
-    return cleanup;
+    return () => {
+      cleanupSync();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   useEffect(() => {
