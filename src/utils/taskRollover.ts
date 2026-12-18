@@ -160,11 +160,82 @@ export function findMostAvailableSlot(
   return null;
 }
 
+export interface FreeSlot extends TimeInterval {
+  duration: number;
+  rangeLabel: string;
+  durationLabel: string;
+  suggestedTimeBlock: string;
+}
+
+export function formatSlotDuration(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h > 0 && m > 0) return `${h}h${String(m).padStart(2, '0')}`;
+  if (h > 0) return `${h}h`;
+  return `${m} min`;
+}
+
+export function computeFreeSlots(
+  occupied: TimeInterval[],
+  minGapMinutes = 45,
+  windowStart = DAY_START_MIN,
+  windowEnd = DAY_END_MIN
+): FreeSlot[] {
+  if (windowEnd - windowStart < minGapMinutes) return [];
+
+  const clipped = occupied
+    .map((iv) => ({
+      start: Math.max(windowStart, iv.start),
+      end: Math.min(windowEnd, iv.end),
+    }))
+    .filter((iv) => iv.end > iv.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const merged: TimeInterval[] = [];
+  for (const iv of clipped) {
+    const last = merged[merged.length - 1];
+    if (!last || iv.start > last.end) {
+      merged.push({ ...iv });
+    } else if (iv.end > last.end) {
+      last.end = iv.end;
+    }
+  }
+
+  const rawGaps: TimeInterval[] = [];
+  let cursor = windowStart;
+  for (const iv of merged) {
+    if (iv.start > cursor) {
+      rawGaps.push({ start: cursor, end: iv.start });
+    }
+    if (iv.end > cursor) cursor = iv.end;
+  }
+  if (windowEnd > cursor) {
+    rawGaps.push({ start: cursor, end: windowEnd });
+  }
+
+  return rawGaps
+    .filter((g) => g.end - g.start >= minGapMinutes)
+    .map((g) => {
+      const duration = g.end - g.start;
+      const suggestedDur = Math.min(DEFAULT_TASK_DURATION_MIN, duration);
+      const suggestedEnd = g.start + suggestedDur;
+      return {
+        start: g.start,
+        end: g.end,
+        duration,
+        rangeLabel: `${formatMinutesAsTime(g.start)} – ${formatMinutesAsTime(g.end)}`,
+        durationLabel: formatSlotDuration(duration),
+        suggestedTimeBlock: `${formatMinutesAsTime(g.start)} - ${formatMinutesAsTime(suggestedEnd)}`,
+      };
+    });
+}
+
 export function computeOverdueTaskRollovers(
   tasks: Task[],
   todayKey: string,
   nowMinutes?: number,
-  nowIso: string = new Date().toISOString()
+  nowIso: string = new Date().toISOString(),
+  extraOccupied: TimeInterval[] = []
 ): Task[] {
   const overdue = tasks
     .filter(
@@ -184,7 +255,7 @@ export function computeOverdueTaskRollovers(
 
   if (overdue.length === 0) return [];
 
-  const occupied: TimeInterval[] = [];
+  const occupied: TimeInterval[] = [...extraOccupied];
   for (const t of tasks) {
     if (t.date !== todayKey || t.completed || t.category === 'Idées') continue;
     const iv = parseTimeBlockInterval(t.time_block);

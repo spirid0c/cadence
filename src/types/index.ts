@@ -132,4 +132,18 @@ export interface SyncStatusState {
   lastError: string | null;
 }
 
+export interface ScheduleEvent {
+  id: string;
+  date: string; // YYYY-MM-DD (Europe/Paris)
+  start: string; // HH:mm
+  end: string; // HH:mm
+  time_block: string; // "HH:mm - HH:mm"
+  title: string;
+  subject?: string;
+  course_type?: string; // CM, TD, TP, DS...
+  location?: string;
+  teacher?: string;
+  cancelled?: boolean;
+}
+
 export type TabId = 'today' | 'sport' | 'evolution';

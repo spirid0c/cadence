@@ -43,6 +43,7 @@ export function App() {
   const workouts = useLiveQuery(() => db.workouts.toArray(), [], []);
   const goals = useLiveQuery(() => db.goals.toArray(), [], []);
   const agentActions = useLiveQuery(() => db.agentActions.toArray(), [], []);
+  const scheduleEvents = useLiveQuery(() => db.scheduleEvents.toArray(), [], []);
 
   const pendingAgentCount = agentActions.filter((a) => a.status === 'pending').length;
 
@@ -145,6 +146,7 @@ export function App() {
           <TodayTab
             tasks={tasks}
             goals={goals}
+            scheduleEvents={scheduleEvents}
             externalCreateSignal={createTaskSignal}
             onNotify={setToast}
             onSyncNow={async () => {

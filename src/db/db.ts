@@ -3,6 +3,7 @@ import type {
   AgentAction,
   Goal,
   HealthCheckin,
+  ScheduleEvent,
   SyncQueueItem,
   Task,
   Workout,
@@ -14,6 +15,7 @@ export class CadenceDB extends Dexie {
   goals!: Table<Goal, string>;
   healthCheckins!: Table<HealthCheckin, string>;
   agentActions!: Table<AgentAction, string>;
+  scheduleEvents!: Table<ScheduleEvent, string>;
   syncQueue!: Table<SyncQueueItem, string>;
 
   constructor() {
@@ -24,6 +26,15 @@ export class CadenceDB extends Dexie {
       goals: 'id, status, category, updated_at',
       healthCheckins: 'id, &date, updated_at',
       agentActions: 'id, status, created_at',
+      syncQueue: 'id, sheet, timestamp',
+    });
+    this.version(2).stores({
+      tasks: 'id, date, category, completed, goal_id, updated_at',
+      workouts: 'id, date, started_at, finished_at, updated_at',
+      goals: 'id, status, category, updated_at',
+      healthCheckins: 'id, &date, updated_at',
+      agentActions: 'id, status, created_at',
+      scheduleEvents: 'id, date',
       syncQueue: 'id, sheet, timestamp',
     });
   }

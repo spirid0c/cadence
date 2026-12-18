@@ -3,6 +3,7 @@ import type {
   AgentAction,
   Goal,
   HealthCheckin,
+  ScheduleEvent,
   SheetName,
   SyncQueueItem,
   Task,
@@ -17,7 +18,11 @@ import {
 import { deserializeRecord, serializeRecord } from './syncMappers';
 import { loadTemplates, saveTemplates } from './templates';
 import { toDateKey } from '../utils/date';
-import { computeOverdueTaskRollovers } from '../utils/taskRollover';
+import {
+  computeOverdueTaskRollovers,
+  parseTimeBlockInterval,
+  type TimeInterval,
+} from '../utils/taskRollover';
 
 export interface SyncRuntimeState {
   isOnline: boolean;
@@ -123,7 +128,22 @@ export async function rolloverOverdueTasks(): Promise<Task[]> {
   const now = new Date();
   const todayKey = toDateKey(now);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const updates = computeOverdueTaskRollovers(allTasks, todayKey, nowMinutes, now.toISOString());
+
+  const todayClasses = await db.scheduleEvents.where('date').equals(todayKey).toArray();
+  const classIntervals: TimeInterval[] = [];
+  for (const ev of todayClasses) {
+    if (ev.cancelled) continue;
+    const iv = parseTimeBlockInterval(ev.time_block);
+    if (iv) classIntervals.push({ start: iv.start, end: iv.end });
+  }
+
+  const updates = computeOverdueTaskRollovers(
+    allTasks,
+    todayKey,
+    nowMinutes,
+    now.toISOString(),
+    classIntervals
+  );
   if (updates.length === 0) return [];
 
   for (const task of updates) {
@@ -314,6 +334,7 @@ export async function syncNow(manual = false): Promise<{ ok: boolean; message: s
       ok?: boolean;
       error?: string;
       data?: Partial<Record<SheetName, Record<string, unknown>[]>>;
+      scheduleEvents?: ScheduleEvent[];
     };
 
     if (!getJson.ok || !getJson.data) {
@@ -321,10 +342,21 @@ export async function syncNow(manual = false): Promise<{ ok: boolean; message: s
     }
 
     const data = getJson.data;
+    const remoteSchedule = Array.isArray(getJson.scheduleEvents)
+      ? getJson.scheduleEvents.filter((ev) => ev && typeof ev.id === 'string' && typeof ev.date === 'string')
+      : null;
 
     await db.transaction(
       'rw',
-      [db.tasks, db.workouts, db.goals, db.healthCheckins, db.agentActions, db.syncQueue],
+      [
+        db.tasks,
+        db.workouts,
+        db.goals,
+        db.healthCheckins,
+        db.agentActions,
+        db.scheduleEvents,
+        db.syncQueue,
+      ],
       async () => {
         const remainingQueue = await db.syncQueue.toArray();
         const dirtyKeys = new Set(remainingQueue.map((item) => item.id));
@@ -373,6 +405,13 @@ export async function syncNow(manual = false): Promise<{ ok: boolean; message: s
         await mergeSheet<Goal>('Goals', db.goals);
         await mergeSheet<HealthCheckin>('HealthCheckins', db.healthCheckins);
         await mergeSheet<AgentAction>('AgentActions', db.agentActions);
+
+        if (remoteSchedule) {
+          await db.scheduleEvents.clear();
+          if (remoteSchedule.length > 0) {
+            await db.scheduleEvents.bulkPut(remoteSchedule);
+          }
+        }
       }
     );
 

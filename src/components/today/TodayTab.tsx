@@ -3,6 +3,8 @@ import {
   Calendar,
   ChevronDown,
   ChevronRight,
+  Clock,
+  GraduationCap,
   Inbox,
   Lightbulb,
   Plus,
@@ -18,7 +20,7 @@ import {
   type TouchEvent,
 } from 'react';
 import { deleteTask, saveTask, toggleTask } from '../../services/syncEngine';
-import type { Goal, Task, TaskCategory, TaskPriority } from '../../types';
+import type { Goal, ScheduleEvent, Task, TaskCategory, TaskPriority } from '../../types';
 import {
   addDays,
   formatDayFull,
@@ -28,9 +30,15 @@ import {
   toDateKey,
 } from '../../utils/date';
 import { generateId } from '../../utils/id';
+import {
+  computeFreeSlots,
+  parseTimeBlockInterval,
+  type TimeInterval,
+} from '../../utils/taskRollover';
 import { IOSSegmentedControl } from '../ios/IOSSegmentedControl';
 import { IOSSpinner } from '../ios/IOSSpinner';
 import { ModalSheet } from '../layout/ModalSheet';
+import { ScheduleEventRow } from './ScheduleEventRow';
 import { TaskFormModal } from './TaskFormModal';
 import { TaskItem } from './TaskItem';
 import { WeekStrip } from './WeekStrip';
@@ -38,6 +46,7 @@ import { WeekStrip } from './WeekStrip';
 interface TodayTabProps {
   tasks: Task[];
   goals: Goal[];
+  scheduleEvents?: ScheduleEvent[];
   externalCreateSignal?: number;
   onSyncNow: () => Promise<void>;
   onNotify?: (msg: string) => void;
@@ -100,6 +109,7 @@ function getCurrentMinutesAndLabel(): { mins: number; label: string } {
 export function TodayTab({
   tasks,
   goals,
+  scheduleEvents = [],
   externalCreateSignal = 0,
   onSyncNow,
   onNotify,
@@ -107,6 +117,7 @@ export function TodayTab({
   const [subView, setSubView] = useState<TodaySubView>('today');
   const [selectedDate, setSelectedDate] = useState<string>(() => toDateKey());
   const [weekView, setWeekView] = useState(false);
+  const [showClasses, setShowClasses] = useState(true);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -115,6 +126,10 @@ export function TodayTab({
   const [quickTitle, setQuickTitle] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [createDefaults, setCreateDefaults] = useState<{ date: string; timeBlock: string }>({
+    date: '',
+    timeBlock: '',
+  });
   const [schedulingTask, setSchedulingTask] = useState<Task | null>(null);
   const [customScheduleDate, setCustomScheduleDate] = useState(() => toDateKey());
   const [nowInfo, setNowInfo] = useState(() => getCurrentMinutesAndLabel());
@@ -125,6 +140,7 @@ export function TodayTab({
   useEffect(() => {
     if (externalCreateSignal > 0) {
       setEditingTask(null);
+      setCreateDefaults({ date: '', timeBlock: '' });
       setModalOpen(true);
     }
   }, [externalCreateSignal]);
@@ -220,18 +236,80 @@ export function TodayTab({
     return { timed, untimed, completed };
   }, [weekView, statusFilter, filteredTasks]);
 
+  const dayClasses = useMemo(() => {
+    if (weekView) return [] as ScheduleEvent[];
+    return [...scheduleEvents]
+      .filter((ev) => ev.date === selectedDate)
+      .sort((a, b) => a.start.localeCompare(b.start));
+  }, [scheduleEvents, selectedDate, weekView]);
+
+  const timelineItems = useMemo(() => {
+    const items: Array<
+      | { kind: 'task'; task: Task; minutes: number }
+      | { kind: 'class'; event: ScheduleEvent; minutes: number }
+    > = singleDayGroups.timed.map((task) => ({
+      kind: 'task',
+      task,
+      minutes: parseTimeBlockMinutes(task.time_block),
+    }));
+
+    if (showClasses && statusFilter !== 'done') {
+      for (const event of dayClasses) {
+        items.push({
+          kind: 'class',
+          event,
+          minutes: parseTimeBlockMinutes(event.start),
+        });
+      }
+    }
+
+    return items.sort((a, b) => {
+      if (a.minutes !== b.minutes) return a.minutes - b.minutes;
+      if (a.kind !== b.kind) return a.kind === 'class' ? -1 : 1;
+      return 0;
+    });
+  }, [singleDayGroups.timed, dayClasses, showClasses, statusFilter]);
+
+  const freeSlots = useMemo(() => {
+    if (weekView || dayClasses.length === 0) return [];
+    const occupied: TimeInterval[] = [];
+    for (const ev of dayClasses) {
+      if (ev.cancelled) continue;
+      const iv = parseTimeBlockInterval(ev.time_block);
+      if (iv) occupied.push({ start: iv.start, end: iv.end });
+    }
+    for (const t of scopeTasks) {
+      if (t.completed) continue;
+      const iv = parseTimeBlockInterval(t.time_block);
+      if (iv) occupied.push({ start: iv.start, end: iv.end });
+    }
+    return computeFreeSlots(occupied, 45);
+  }, [weekView, dayClasses, scopeTasks]);
+
   const groupedByDay = useMemo(() => {
     if (!weekView) return null;
-    const map = new Map<string, Task[]>();
+    type WeekEntry =
+      | { kind: 'task'; task: Task; minutes: number }
+      | { kind: 'class'; event: ScheduleEvent; minutes: number };
+    const map = new Map<string, WeekEntry[]>();
     for (const d of weekDays) map.set(d, []);
     for (const t of filteredTasks) {
       const list = map.get(t.date);
-      if (list) list.push(t);
+      if (list) list.push({ kind: 'task', task: t, minutes: parseTimeBlockMinutes(t.time_block) });
+    }
+    if (showClasses && statusFilter !== 'done') {
+      for (const ev of scheduleEvents) {
+        const list = map.get(ev.date);
+        if (list) list.push({ kind: 'class', event: ev, minutes: parseTimeBlockMinutes(ev.start) });
+      }
     }
     return weekDays
-      .map((dateKey) => ({ dateKey, items: map.get(dateKey) ?? [] }))
-      .filter((group) => group.items.length > 0);
-  }, [weekView, weekDays, filteredTasks]);
+      .map((dateKey) => ({
+        dateKey,
+        entries: (map.get(dateKey) ?? []).sort((a, b) => a.minutes - b.minutes),
+      }))
+      .filter((group) => group.entries.length > 0);
+  }, [weekView, weekDays, filteredTasks, scheduleEvents, showClasses, statusFilter]);
 
   const groupedInbox = useMemo(() => {
     if (inboxGroupBy === 'priority') {
@@ -312,11 +390,19 @@ export function TodayTab({
 
   const openCreate = () => {
     setEditingTask(null);
+    setCreateDefaults({ date: '', timeBlock: '' });
+    setModalOpen(true);
+  };
+
+  const openCreateInSlot = (dateKey: string, timeBlock: string) => {
+    setEditingTask(null);
+    setCreateDefaults({ date: dateKey, timeBlock });
     setModalOpen(true);
   };
 
   const openEdit = (task: Task) => {
     setEditingTask(task);
+    setCreateDefaults({ date: '', timeBlock: '' });
     setModalOpen(true);
   };
 
@@ -349,12 +435,10 @@ export function TodayTab({
 
   const isTodaySelected = !weekView && selectedDate === toDateKey();
   const nowInsertIndex = useMemo(() => {
-    if (!isTodaySelected || singleDayGroups.timed.length === 0) return -1;
-    const idx = singleDayGroups.timed.findIndex(
-      (t) => parseTimeBlockMinutes(t.time_block) > nowInfo.mins
-    );
-    return idx === -1 ? singleDayGroups.timed.length : idx;
-  }, [isTodaySelected, singleDayGroups.timed, nowInfo.mins]);
+    if (!isTodaySelected || timelineItems.length === 0) return -1;
+    const idx = timelineItems.findIndex((item) => item.minutes > nowInfo.mins);
+    return idx === -1 ? timelineItems.length : idx;
+  }, [isTodaySelected, timelineItems, nowInfo.mins]);
 
   const handlePullStart = (e: TouchEvent<HTMLDivElement>) => {
     if (window.scrollY <= 0 && !refreshing) {
@@ -606,7 +690,8 @@ export function TodayTab({
             </div>
           )}
 
-          {filteredTasks.length === 0 ? (
+          {filteredTasks.length === 0 &&
+          (weekView ? !groupedByDay || groupedByDay.length === 0 : timelineItems.length === 0) ? (
             <div className="ios-group px-5 py-8 text-center">
               <p className="text-[15px] font-medium text-slate-700 dark:text-white/90">
                 {totalCount === 0
@@ -624,22 +709,26 @@ export function TodayTab({
             </div>
           ) : weekView && groupedByDay ? (
             <div className="space-y-4">
-              {groupedByDay.map(({ dateKey, items }) => (
+              {groupedByDay.map(({ dateKey, entries }) => (
                 <div key={dateKey} className="space-y-1.5">
                   <h3 className="px-4 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
                     {formatDayFull(dateKey)}
                   </h3>
                   <div className="ios-group">
-                    {items.map((task, idx) => (
-                      <div key={task.id}>
+                    {entries.map((entry, idx) => (
+                      <div key={entry.kind === 'task' ? entry.task.id : entry.event.id}>
                         {idx > 0 && <div className="ios-hairline ml-[52px]" />}
-                        <TaskItem
-                          task={task}
-                          goal={task.goal_id ? goalsById.get(task.goal_id) : undefined}
-                          onToggle={(t) => void toggleTask(t)}
-                          onDelete={(id) => void deleteTask(id)}
-                          onEdit={openEdit}
-                        />
+                        {entry.kind === 'class' ? (
+                          <ScheduleEventRow event={entry.event} />
+                        ) : (
+                          <TaskItem
+                            task={entry.task}
+                            goal={entry.task.goal_id ? goalsById.get(entry.task.goal_id) : undefined}
+                            onToggle={(t) => void toggleTask(t)}
+                            onDelete={(id) => void deleteTask(id)}
+                            onEdit={openEdit}
+                          />
+                        )}
                       </div>
                     ))}
                   </div>
@@ -648,27 +737,77 @@ export function TodayTab({
             </div>
           ) : (
             <div className="space-y-4">
-              {singleDayGroups.timed.length > 0 && (
+              {freeSlots.length > 0 && showClasses && (
                 <div className="space-y-1.5">
-                  <p className="px-4 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
-                    Programme
-                  </p>
-                  <div className="ios-group">
-                    {singleDayGroups.timed.map((task, idx) => (
-                      <div key={task.id}>
-                        {idx > 0 && <div className="ios-hairline ml-[52px]" />}
-                        {nowInsertIndex === idx && renderNowLine()}
-                        <TaskItem
-                          task={task}
-                          goal={task.goal_id ? goalsById.get(task.goal_id) : undefined}
-                          onToggle={(t) => void toggleTask(t)}
-                          onDelete={(id) => void deleteTask(id)}
-                          onEdit={openEdit}
-                        />
-                      </div>
-                    ))}
-                    {nowInsertIndex === singleDayGroups.timed.length && renderNowLine()}
+                  <div className="flex items-center justify-between px-4">
+                    <p className="inline-flex items-center gap-1 text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                      <Clock className="h-3.5 w-3.5 text-success" />
+                      <span>Trous disponibles</span>
+                    </p>
+                    <span className="text-[11px] text-[#8E8E93]">Toucher pour planifier</span>
                   </div>
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar px-0.5 pb-0.5">
+                    {freeSlots.map((slot) => (
+                      <button
+                        key={`${slot.start}-${slot.end}`}
+                        type="button"
+                        onClick={() => openCreateInSlot(selectedDate, slot.suggestedTimeBlock)}
+                        className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full bg-success/12 px-3.5 text-[12.5px] font-semibold text-success ring-1 ring-success/25 transition active:scale-95"
+                      >
+                        <span className="tabular-nums">{slot.rangeLabel}</span>
+                        <span className="text-[11px] opacity-80">({slot.durationLabel})</span>
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(timelineItems.length > 0 || dayClasses.length > 0) && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-4">
+                    <p className="text-[12px] font-semibold uppercase tracking-wide text-[#8E8E93]">
+                      Programme
+                    </p>
+                    {dayClasses.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowClasses((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition active:opacity-70 ${
+                          showClasses
+                            ? 'bg-[#5E81F4]/18 text-[#5E81F4]'
+                            : 'bg-fill-light text-[#8E8E93] dark:bg-fill-dark'
+                        }`}
+                      >
+                        <GraduationCap className="h-3 w-3" />
+                        <span>
+                          {showClasses ? `Cours (${dayClasses.length})` : `Afficher cours (${dayClasses.length})`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                  {timelineItems.length > 0 && (
+                    <div className="ios-group">
+                      {timelineItems.map((item, idx) => (
+                        <div key={item.kind === 'task' ? item.task.id : item.event.id}>
+                          {idx > 0 && <div className="ios-hairline ml-[52px]" />}
+                          {nowInsertIndex === idx && renderNowLine()}
+                          {item.kind === 'class' ? (
+                            <ScheduleEventRow event={item.event} />
+                          ) : (
+                            <TaskItem
+                              task={item.task}
+                              goal={item.task.goal_id ? goalsById.get(item.task.goal_id) : undefined}
+                              onToggle={(t) => void toggleTask(t)}
+                              onDelete={(id) => void deleteTask(id)}
+                              onEdit={openEdit}
+                            />
+                          )}
+                        </div>
+                      ))}
+                      {nowInsertIndex === timelineItems.length && renderNowLine()}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -913,7 +1052,8 @@ export function TodayTab({
       <TaskFormModal
         open={modalOpen}
         initialTask={editingTask}
-        defaultDate=""
+        defaultDate={createDefaults.date}
+        defaultTimeBlock={createDefaults.timeBlock}
         goals={goals}
         onClose={() => setModalOpen(false)}
         onSave={saveTask}

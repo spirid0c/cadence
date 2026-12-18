@@ -9,6 +9,7 @@ interface TaskFormModalProps {
   open: boolean;
   initialTask: Task | null;
   defaultDate?: string;
+  defaultTimeBlock?: string;
   goals: Goal[];
   onClose: () => void;
   onSave: (task: Task) => Promise<void>;
@@ -33,6 +34,7 @@ export function TaskFormModal({
   open,
   initialTask,
   defaultDate = '',
+  defaultTimeBlock = '',
   goals,
   onClose,
   onSave,
@@ -62,14 +64,14 @@ export function TaskFormModal({
       setNotes(initialTask.notes ?? '');
     } else {
       setTitle('');
-      setDate('');
-      setTimeBlock('');
+      setDate(defaultDate);
+      setTimeBlock(defaultTimeBlock);
       setCategory('Perso');
       setPriority('medium');
       setGoalId('');
       setNotes('');
     }
-  }, [open, initialTask]);
+  }, [open, initialTask, defaultDate, defaultTimeBlock]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

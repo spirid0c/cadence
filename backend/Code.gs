@@ -596,10 +596,24 @@ function buildSummaryPayload_() {
     }
   }
 
+  var allClasses = getScheduleEvents_(false);
+  var todayClasses = [];
+  for (var c = 0; c < allClasses.length; c++) {
+    if (allClasses[c].date === today && !allClasses[c].cancelled) {
+      todayClasses.push({
+        time_block: allClasses[c].time_block,
+        title: allClasses[c].title,
+        course_type: allClasses[c].course_type || '',
+        location: allClasses[c].location || '',
+      });
+    }
+  }
+
   return {
     ok: true,
     today: today,
     todayTasks: todayTasks,
+    todayClasses: todayClasses,
     inboxTasks: inboxTasks,
     ideasCount: ideasCount,
     debtsRemaining: debtsRemaining,
@@ -630,6 +644,15 @@ function doGet(e) {
       return jsonResponse_(buildSummaryPayload_());
     }
 
+    if (action === 'schedule') {
+      var refresh = params.refresh === '1' || params.refresh === 'true';
+      return jsonResponse_({
+        ok: true,
+        events: getScheduleEvents_(refresh),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     if (action === 'bootstrap') {
       processAiSportLog_();
       rolloverOverdueTasks_();
@@ -641,6 +664,7 @@ function doGet(e) {
       return jsonResponse_({
         ok: true,
         data: data,
+        scheduleEvents: getScheduleEvents_(false),
         timestamp: new Date().toISOString(),
       });
     }
@@ -958,10 +982,27 @@ function buildAiContext_() {
     }
   }
 
+  var scheduleEvents = getScheduleEvents_(false);
+  var scheduleNext7Days = [];
+  for (var se = 0; se < scheduleEvents.length; se++) {
+    var ev = scheduleEvents[se];
+    if (ev.cancelled) continue;
+    if (ev.date >= today && ev.date <= maxDate) {
+      scheduleNext7Days.push({
+        date: ev.date,
+        time_block: ev.time_block,
+        title: ev.title,
+        course_type: ev.course_type || '',
+        location: ev.location || '',
+      });
+    }
+  }
+
   return {
     now: dayName + ' ' + today + ' ' + timeNow + ' (Europe/Paris)',
     today: today,
     upcomingTasks: upcomingTasks,
+    scheduleNext7Days: scheduleNext7Days,
     inboxTasks: inboxTasks,
     activeDebts: debts,
     referenceExercises: [
@@ -2042,6 +2083,15 @@ function rolloverOverdueTasks_() {
 
   if (overdue.length === 0) return 0;
 
+  // Include today's Pronote classes so overdue tasks never collide with real classes
+  var todaySchedule = getScheduleEvents_(false);
+  for (var sc = 0; sc < todaySchedule.length; sc++) {
+    var ev = todaySchedule[sc];
+    if (ev.date !== today || ev.cancelled) continue;
+    var evIv = parseTimeBlockInterval_(ev.time_block);
+    if (evIv) occupied.push({ start: evIv.start, end: evIv.end });
+  }
+
   var prioRank = function (p) {
     return p === 'high' ? 0 : p === 'medium' ? 1 : 2;
   };
@@ -2092,5 +2142,193 @@ function rolloverOverdueTasks_() {
     try {
       lock.releaseLock();
     } catch (e) {}
+  }
+}
+
+// ============================================================================
+// Emploi du temps Pronote / Hyperplanning (iCal .ics -> Europe/Paris)
+// ============================================================================
+
+function unescapeIcsText_(str) {
+  return String(str || '')
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function parseIcsDateTime_(rawValue, tz) {
+  var val = String(rawValue || '').trim();
+  // Format UTC: 20261201T070000Z or local: 20261201T080000
+  var m = val.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/);
+  if (!m) return null;
+  var year = parseInt(m[1], 10);
+  var month = parseInt(m[2], 10) - 1;
+  var day = parseInt(m[3], 10);
+  var hour = parseInt(m[4], 10);
+  var min = parseInt(m[5], 10);
+  var sec = parseInt(m[6], 10);
+  var isUtc = Boolean(m[7]);
+
+  if (isUtc) {
+    var dUtc = new Date(Date.UTC(year, month, day, hour, min, sec));
+    return {
+      date: Utilities.formatDate(dUtc, tz, 'yyyy-MM-dd'),
+      time: Utilities.formatDate(dUtc, tz, 'HH:mm'),
+    };
+  }
+  return {
+    date: m[1] + '-' + m[2] + '-' + m[3],
+    time: m[4] + ':' + m[5],
+  };
+}
+
+function normalizeCourseType_(rawType) {
+  var s = String(rawType || '').trim();
+  if (!s) return '';
+  var upper = s.toUpperCase();
+  if (upper.indexOf('DS') === 0 || upper.indexOf('EXAM') !== -1 || upper.indexOf('EVAL') !== -1) return 'DS';
+  if (upper.indexOf('TP') === 0) return 'TP';
+  if (upper.indexOf('TD') === 0) return 'TD';
+  if (upper.indexOf('CM') === 0 || upper.indexOf('COURS') === 0) return 'CM';
+  if (upper.indexOf('SAE') !== -1 || upper.indexOf('SAÉ') !== -1) return 'SAÉ';
+  return s.split('_')[0].slice(0, 12);
+}
+
+function parseIcsSchedule_(icsText, minDateKey, maxDateKey) {
+  var tz = 'Europe/Paris';
+  // RFC 5545 line unfolding
+  var unfolded = String(icsText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n[ \t]/g, '');
+
+  var chunks = unfolded.split('BEGIN:VEVENT');
+  var events = [];
+  var seen = {};
+
+  for (var i = 1; i < chunks.length; i++) {
+    var block = chunks[i].split('END:VEVENT')[0];
+    var lines = block.split('\n');
+    var props = {};
+
+    for (var l = 0; l < lines.length; l++) {
+      var line = lines[l];
+      if (!line) continue;
+      var colonIdx = line.indexOf(':');
+      if (colonIdx <= 0) continue;
+      var keyPart = line.slice(0, colonIdx).toUpperCase();
+      var baseKey = keyPart.split(';')[0];
+      var valPart = line.slice(colonIdx + 1);
+      if (baseKey === 'DTSTART' || baseKey === 'DTEND' || baseKey === 'UID' || baseKey === 'SUMMARY' || baseKey === 'LOCATION' || baseKey === 'DESCRIPTION' || baseKey === 'STATUS') {
+        props[baseKey] = valPart;
+      }
+    }
+
+    var startInfo = parseIcsDateTime_(props.DTSTART, tz);
+    var endInfo = parseIcsDateTime_(props.DTEND, tz);
+    if (!startInfo || !endInfo) continue;
+    if (minDateKey && startInfo.date < minDateKey) continue;
+    if (maxDateKey && startInfo.date > maxDateKey) continue;
+
+    var summary = unescapeIcsText_(props.SUMMARY);
+    var location = unescapeIcsText_(props.LOCATION);
+    var desc = unescapeIcsText_(props.DESCRIPTION);
+
+    var subject = '';
+    var rawType = '';
+    var teacher = '';
+    if (desc) {
+      var descLines = desc.split('\n');
+      for (var d = 0; d < descLines.length; d++) {
+        var dl = descLines[d].trim();
+        if (dl.indexOf('Matière :') === 0) subject = dl.slice(9).trim();
+        else if (dl.indexOf('Type :') === 0) rawType = dl.slice(6).trim();
+        else if (dl.indexOf('Enseignants :') === 0) teacher = dl.slice(13).trim();
+        else if (dl.indexOf('Enseignant :') === 0) teacher = dl.slice(12).trim();
+        else if (!location && dl.indexOf('Salle :') === 0) location = dl.slice(7).trim();
+      }
+    }
+
+    var title = subject || (summary ? summary.split(' - ')[0].trim() : 'Cours');
+    if (!rawType && summary) {
+      var parts = summary.split(' - ');
+      if (parts.length >= 2) rawType = parts[1].trim();
+    }
+
+    var cancelled =
+      String(props.STATUS || '').toUpperCase() === 'CANCELLED' ||
+      /annul[eé]/i.test(summary) ||
+      /annul[eé]/i.test(desc);
+
+    var uid = String(props.UID || '').trim();
+    var id = uid
+      ? 'ics-' + uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) + '-' + startInfo.date + '-' + startInfo.time.replace(':', '')
+      : 'ics-' + startInfo.date + '-' + startInfo.time.replace(':', '') + '-' + i;
+
+    if (seen[id]) continue;
+    seen[id] = true;
+
+    events.push({
+      id: id,
+      date: startInfo.date,
+      start: startInfo.time,
+      end: endInfo.time,
+      time_block: startInfo.time + ' - ' + endInfo.time,
+      title: title,
+      subject: subject || title,
+      course_type: normalizeCourseType_(rawType),
+      location: location,
+      teacher: teacher,
+      cancelled: cancelled,
+    });
+  }
+
+  events.sort(function (a, b) {
+    if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+    return a.start < b.start ? -1 : a.start > b.start ? 1 : 0;
+  });
+  return events;
+}
+
+function getScheduleEvents_(forceRefresh) {
+  var icsUrl = PropertiesService.getScriptProperties().getProperty('PRONOTE_ICS_URL');
+  if (!icsUrl || !String(icsUrl).trim()) return [];
+
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'pronote_schedule_v1';
+  if (!forceRefresh) {
+    try {
+      var cached = cache.get(cacheKey);
+      if (cached) {
+        var parsedCache = JSON.parse(cached);
+        if (Array.isArray(parsedCache)) return parsedCache;
+      }
+    } catch (e) {}
+  }
+
+  try {
+    var res = UrlFetchApp.fetch(String(icsUrl).trim(), {
+      method: 'get',
+      muteHttpExceptions: true,
+    });
+    if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
+      return [];
+    }
+    var tz = 'Europe/Paris';
+    var now = new Date();
+    var minDate = Utilities.formatDate(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000), tz, 'yyyy-MM-dd');
+    var maxDate = Utilities.formatDate(new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000), tz, 'yyyy-MM-dd');
+    var events = parseIcsSchedule_(res.getContentText('UTF-8'), minDate, maxDate);
+    try {
+      var serialized = JSON.stringify(events);
+      if (serialized.length < 95000) {
+        cache.put(cacheKey, serialized, 900); // 15 minutes
+      }
+    } catch (e) {}
+    return events;
+  } catch (e) {
+    return [];
   }
 }
